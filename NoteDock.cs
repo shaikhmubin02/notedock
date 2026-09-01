@@ -754,6 +754,11 @@ namespace NoteDock
                 cfg.Theme == "dark" ? 1 : 0, delegate(int i) { SetTheme(i == 1 ? "dark" : "light"); })));
             sp.Children.Add(SettingRow("Dock side", Segmented(new string[] { "Left", "Right" },
                 cfg.Side == "left" ? 0 : 1, delegate(int i) { SetSide(i == 0 ? "left" : "right"); })));
+            sp.Children.Add(SettingRow("Sticky tab", Segmented(new string[] { "Nub", "Rail", "Seam" },
+                TabStyleIndex(), delegate(int i)
+                {
+                    SetTabStyle(i == 1 ? "rail" : (i == 2 ? "seam" : "nub"));
+                })));
 
             sp.Children.Add(SectionLabel("BEHAVIOUR"));
             sp.Children.Add(SettingRow("Open on hover", Switch(cfg.HoverOpen,
@@ -2513,6 +2518,30 @@ namespace NoteDock
             public override D.Color SeparatorLight { get { return Bg; } }
             public override D.Color CheckBackground { get { return D.Color.FromArgb(10, 132, 255); } }
             public override D.Color CheckSelectedBackground { get { return D.Color.FromArgb(10, 132, 255); } }
+        }
+
+        int TabStyleIndex()
+        {
+            if (cfg.TabStyle == "rail") return 1;
+            if (cfg.TabStyle == "seam") return 2;
+            return 0;
+        }
+
+        // The tab is built in BuildUi and its width feeds the window geometry, so a
+        // style change needs the same rebuild-and-reposition dance as side/theme.
+        void SetTabStyle(string style)
+        {
+            if (cfg.TabStyle == style) return;
+            SaveCurrent(false);
+            cfg.TabStyle = style;
+            cfg.Save();
+            Note keep = current;
+            current = null;
+            BuildUi();
+            BuildDock();
+            SelectNote(keep != null ? keep : (notes.Count > 0 ? notes[0] : null), false);
+            if (settingsOpen && settingsSheet != null) settingsSheet.Visibility = Visibility.Visible;
+            Place();
         }
 
         void SetSide(string side)
