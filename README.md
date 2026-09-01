@@ -10,9 +10,7 @@ Hover the tab, type, move away. That's the whole product.
 [![Size](https://img.shields.io/badge/binary-70%20KB-black.svg)]()
 [![Dependencies](https://img.shields.io/badge/dependencies-none-black.svg)]()
 
-<img src="docs/demo.gif" width="320" alt="NoteDock demo: hover the edge, the panel opens, the dock magnifies, pick a note, move away and it's gone">
-
-<sub>Hover the edge → the panel opens in ~60 ms → sweep the dock → pick a note → move away and it's gone.</sub>
+<img src="docs/demo.gif" width="760" alt="NoteDock demo: hover the screen edge, the panel opens, the dock magnifies, pick a note, move away and it's gone">
 
 </div>
 
