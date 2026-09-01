@@ -312,7 +312,7 @@ namespace NoteDock
         int dragIndex = -1;
         bool dragging;
         double dragOriginX, dragGrabDx, dragX;
-        bool expanded, suppressChange, magHot, glassOn, menuOpen;
+        bool expanded, suppressChange, magHot, glassOn, menuOpen, normalizing;
         IntPtr hwnd = IntPtr.Zero;
         IntPtr prevForeground = IntPtr.Zero;
         WF.NotifyIcon tray;
@@ -1049,18 +1049,31 @@ namespace NoteDock
             return t != null && t.TrimStart().StartsWith(BoxDone);
         }
 
+        // Body size for a line, driven entirely by its heading tag. The marker run reads
+        // the same number, so a tick-box on a heading scales with the heading instead of
+        // staying pinned to body size and looking stunted next to the text it labels.
+        static double TagSize(string tag)
+        {
+            if (tag == "# ")   return BodySize + 7;
+            if (tag == "## ")  return BodySize + 4;
+            if (tag == "### ") return BodySize + 2;
+            return BodySize;
+        }
+
+        static double MarkerSize(string tag) { return TagSize(tag) * 1.35; }
+
         void StyleParagraph(Paragraph p, string body)
         {
             if (p == null) return;
             string tag = ParaTag(p);
             string t = body ?? "";
-            double size = BodySize, top = 0;
+            double size = TagSize(tag), top = 0;
             FontWeight w = FontWeights.Normal;
             Brush fg = Ink;
 
-            if (tag == "# ")        { size = BodySize + 7; w = FontWeights.Bold;     top = 12; }
-            else if (tag == "## ")  { size = BodySize + 4; w = FontWeights.SemiBold; top = 10; }
-            else if (tag == "### ") { size = BodySize + 2; w = FontWeights.SemiBold; top = 8; }
+            if (tag == "# ")        { w = FontWeights.Bold;     top = 12; }
+            else if (tag == "## ")  { w = FontWeights.SemiBold; top = 10; }
+            else if (tag == "### ") { w = FontWeights.SemiBold; top = 8; }
             else if (IsDone(t))     { fg = Ink40; }
 
             // Only touch what actually changed - every set is an undo unit.
@@ -1096,18 +1109,26 @@ namespace NoteDock
         }
 
         // Markers get their own Run so they can be drawn bigger than the text they label.
+        // Every path that puts a marker on a line has to build it here - a marker that goes
+        // in as an ordinary Run is drawn at body size in whatever font fallback picks, so
+        // that one box comes out visibly smaller than the rest of the list.
+        Run MarkerRun(string mk, bool done, string tag)
+        {
+            var rm = new Run(mk);
+            rm.FontFamily = SymbolFont;
+            rm.FontSize = MarkerSize(tag);
+            rm.Foreground = done ? Ink40 : Ink60;
+            rm.BaselineAlignment = BaselineAlignment.Center;
+            return rm;
+        }
+
         void FillParagraph(Paragraph p, string body)
         {
             p.Inlines.Clear();
             string mk = MarkerOf(body);
             if (mk.Length > 0)
             {
-                var rm = new Run(mk);
-                rm.FontFamily = SymbolFont;
-                rm.FontSize = BodySize * 1.35;
-                rm.Foreground = IsDone(body) ? Ink40 : Ink60;
-                rm.BaselineAlignment = BaselineAlignment.Center;
-                p.Inlines.Add(rm);
+                p.Inlines.Add(MarkerRun(mk, IsDone(body), ParaTag(p)));
                 p.Inlines.Add(new Run(body.Substring(mk.Length)));
             }
             else
@@ -1155,26 +1176,80 @@ namespace NoteDock
             }
         }
 
+        // A run carrying no formatting of its own, so it simply follows the paragraph.
+        static bool Plain(Run r)
+        {
+            return r.ReadLocalValue(TextElement.FontSizeProperty)   == DependencyProperty.UnsetValue
+                && r.ReadLocalValue(TextElement.FontFamilyProperty) == DependencyProperty.UnsetValue
+                && r.ReadLocalValue(TextElement.ForegroundProperty) == DependencyProperty.UnsetValue;
+        }
+
+        // Is this paragraph built the way FillParagraph would build it? Comparing the run
+        // *text* alone is not enough: a marker can arrive already sitting in its own run
+        // yet carry none of the marker styling (Enter continuing a list, a paste, an undo),
+        // which reads as "fine" while rendering a stunted little box.
+        bool RunsOk(Paragraph p, string body)
+        {
+            string mk = MarkerOf(body);
+            if (mk.Length == 0)
+            {
+                if (p.Inlines.Count > 1) return false;
+                Run only = p.Inlines.FirstInline as Run;
+                return only == null || Plain(only);
+            }
+            if (p.Inlines.Count != 2) return false;
+            Run r0 = p.Inlines.FirstInline as Run;
+            if (r0 == null || r0.Text != mk) return false;
+            if (!ReferenceEquals(r0.FontFamily, SymbolFont)) return false;
+            if (r0.FontSize != MarkerSize(ParaTag(p))) return false;
+            if (!ReferenceEquals(r0.Foreground, IsDone(body) ? Ink40 : Ink60)) return false;
+            if (r0.BaselineAlignment != BaselineAlignment.Center) return false;
+            Run r1 = p.Inlines.LastInline as Run;
+            return r1 != null && Plain(r1);   // the label must not inherit the big font
+        }
+
         // Typing right after a marker can pull the marker's big font into the new text.
         // Detect that the run structure has drifted and rebuild it, caret intact.
         void EnsureRuns(Paragraph p)
         {
             if (p == null) return;
             string body = ParaText(p);
-            string mk = MarkerOf(body);
-            bool ok;
-            if (mk.Length == 0)
-            {
-                ok = p.Inlines.Count <= 1;
-            }
-            else
-            {
-                Run r0 = p.Inlines.FirstInline as Run;
-                ok = (p.Inlines.Count == 2) && (r0 != null) && (r0.Text == mk);
-            }
-            if (ok) return;
+            if (RunsOk(p, body)) return;
             int caret = new TextRange(p.ContentStart, editor.CaretPosition).Text.Length;
             ReplaceParagraph(p, ParaTag(p), body, caret);
+        }
+
+        // A paste or an undo drops whole blocks of lines in at once, and only the caret's
+        // line goes through EnsureRuns - every other marker in the block would keep
+        // whatever formatting it landed with. Sweep the document and rebuild the drifted
+        // lines only, so a settled note costs one cheap check per line and no edits.
+        void NormalizeRuns()
+        {
+            TextPointer cp = editor.CaretPosition;
+            Paragraph cur = (cp == null) ? null : cp.Paragraph;
+            int caret = (cur == null) ? -1 : new TextRange(cur.ContentStart, cp).Text.Length;
+            normalizing = true;
+            try
+            {
+                foreach (Block b in editor.Document.Blocks)
+                {
+                    Paragraph p = b as Paragraph;
+                    if (p == null) continue;
+                    string body = ParaText(p);
+                    if (RunsOk(p, body)) continue;
+                    ReplaceParagraph(p, ParaTag(p), body, ReferenceEquals(p, cur) ? caret : -1);
+                }
+            }
+            finally { normalizing = false; }
+        }
+
+        // More than a keystroke's worth of text moved: a paste, an undo, a block delete.
+        static bool IsBulk(TextChangedEventArgs e)
+        {
+            if (e == null || e.Changes == null) return false;
+            foreach (TextChange c in e.Changes)
+                if (c.AddedLength > 1 || c.RemovedLength > 1) return true;
+            return false;
         }
 
         // Turn what you type into the real thing as you type it: "- " becomes a bullet,
@@ -1205,7 +1280,8 @@ namespace NoteDock
         // Body edits touch the body only. The header is left completely alone.
         void OnTextChanged(object sender, TextChangedEventArgs e)
         {
-            if (suppressChange || current == null) return;
+            if (suppressChange || normalizing || current == null) return;
+            if (IsBulk(e)) NormalizeRuns();
             TextPointer cp = editor.CaretPosition;
             Paragraph p = (cp == null) ? null : cp.Paragraph;
             if (p != null && !AutoFormat(p))
@@ -1247,14 +1323,26 @@ namespace NoteDock
             if (p == null) return;
             string t = ParaText(p);
             string prefix = ListPrefix(t);
-            if (prefix == null) return;
+
+            // A heading is one line. WPF's own paragraph split carries the whole formatting
+            // state over, Tag included, so the line after a heading came out as another
+            // heading - and anything typed under it inherited the heading size with it.
+            if (prefix == null)
+            {
+                if (ParaTag(p) == "") return;   // ordinary line: let the RichTextBox do it
+                e.Handled = true;
+                TextPointer br = cp.InsertParagraphBreak();
+                editor.CaretPosition = br;
+                Paragraph tail = br.Paragraph;
+                if (tail != null) ReplaceParagraph(tail, "", ParaText(tail), 0);
+                return;
+            }
 
             // Enter on an empty list item ends the list rather than adding another marker.
             if (t.Trim() == prefix.Trim())
             {
-                p.Inlines.Clear();
-                StyleParagraph(p, "");
                 e.Handled = true;
+                ReplaceParagraph(p, "", "", 0);
                 return;
             }
 
@@ -1263,11 +1351,10 @@ namespace NoteDock
             editor.CaretPosition = np;
             Paragraph newp = np.Paragraph;
             if (newp == null) return;
-            var run = new Run(prefix);
-            if (newp.Inlines.FirstInline != null) newp.Inlines.InsertBefore(newp.Inlines.FirstInline, run);
-            else newp.Inlines.Add(run);
-            editor.CaretPosition = run.ContentEnd;
-            StyleParagraph(newp, ParaText(newp));
+            // Rebuild the whole line through the one path that gets it right: no heading
+            // tag, the marker in its own styled run, the text after it plain. Inserting the
+            // marker as a bare Run instead left that one box drawn at body size.
+            ReplaceParagraph(newp, "", prefix + ParaText(newp), prefix.Length);
         }
 
         // Clicking the [ ] marker ticks it; clicking anywhere else just places the caret.
