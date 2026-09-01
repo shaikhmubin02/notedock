@@ -239,16 +239,19 @@ namespace NoteDock
                 Accent = Frz("#E4E5E8");
                 Hover = Frz("#1AFFFFFF"); Divider = Frz("#12FFFFFF");
                 Rim   = VGrad("#4DFFFFFF", "#0AFFFFFF");
-                Glass = VGrad("#26FFFFFF", "#0DFFFFFF");
-                GlassBd = VGrad("#59FFFFFF", "#0FFFFFFF");
+                // The tray must sit BELOW the tiles, as it does in light mode. Previously
+                // both landed around #2E3035 and the chips dissolved into the capsule.
+                Glass = VGrad("#12FFFFFF", "#04FFFFFF");
+                GlassBd = VGrad("#3DFFFFFF", "#0AFFFFFF");
                 Pill  = Frz("#4DFFFFFF"); PillHot = Frz("#B3FFFFFF");
-                AddBg = VGrad("#1AFFFFFF", "#08FFFFFF"); AddBd = VGrad("#38FFFFFF", "#0AFFFFFF");
-                TileBg  = VGrad("#2E2F35", "#191A1E");
-                TileRim = VGrad("#3DFFFFFF", "#0AFFFFFF");
-                TileInk = Frz("#A8ADB6");
-                SelBg   = VGrad("#F4F5F7", "#D2D4DA");
-                SelRim  = VGrad("#CCFFFFFF", "#1FFFFFFF");
-                SelInk  = Frz("#0D0E10");
+                AddBg = VGrad("#1FFFFFFF", "#0AFFFFFF"); AddBd = VGrad("#42FFFFFF", "#0DFFFFFF");
+                TileBg  = VGrad("#41434D", "#2E3038");
+                TileRim = VGrad("#4DFFFFFF", "#0DFFFFFF");
+                TileInk = Frz("#C3C8D2");
+                // Soft light rather than near-white: a pure white chip glares on black.
+                SelBg   = VGrad("#E2E4EA", "#BFC3CE");
+                SelRim  = VGrad("#B3FFFFFF", "#26FFFFFF");
+                SelInk  = Frz("#15171C");
                 PanelGlass = VGrad("#A6212228", "#B80D0E10");
                 PanelSolid = VGrad("#F51A1B20", "#FA0D0E10");
                 SheetBg = Frz("#FF141519");     // fully opaque: nothing bleeds through
