@@ -1,0 +1,8 @@
+# Build output - grab the binary from Releases instead
+NoteDock.exe
+*.pdb
+*.obj
+
+# Local runtime state
+notedock.ini
+.ndwrite

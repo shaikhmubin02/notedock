@@ -1,0 +1,2624 @@
+﻿// NoteDock - a tiny edge-docked quick-notes panel for Windows.
+// Single source file; compiles with the csc.exe that ships with Windows (.NET Framework 4.x).
+// Notes are plain .txt files on disk. No installer, no service, no network.
+
+using System;
+using System.Collections.Generic;
+using System.Globalization;
+using System.IO;
+using System.Runtime.InteropServices;
+using System.Text;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
+using System.Windows.Documents;
+using System.Windows.Input;
+using System.Windows.Interop;
+using System.Windows.Markup;
+using System.Windows.Media;
+using System.Windows.Media.Animation;
+using System.Windows.Media.Effects;
+using System.Windows.Threading;
+using WF = System.Windows.Forms;
+using D = System.Drawing;
+
+namespace NoteDock
+{
+    public static class Program
+    {
+        static System.Threading.Mutex _mutex;
+
+        [STAThread]
+        public static void Main()
+        {
+            bool created;
+            _mutex = new System.Threading.Mutex(true, "NoteDock_SingleInstance_v1", out created);
+            if (!created) return;
+
+            var app = new Application();
+            app.ShutdownMode = ShutdownMode.OnExplicitShutdown;
+            var win = new DockWindow();
+            win.Show();
+            app.Run();
+        }
+    }
+
+    // ------------------------------------------------------------------ config
+
+    public class Config
+    {
+        public string Side = "right";
+        public string Theme = "light";      // "light" or "dark"
+        public bool Pinned = false;
+        public bool HoverOpen = true;
+        public double HeightRatio = 0.72;   // open height, as a fraction of the screen
+        public double TabHeight = 120;      // closed height, in pixels
+        public double AnimMs = 110;         // open transition, ms (0 = fully instant)
+        public string NotesDir = "";
+
+        static string _dir;
+
+        public static string StateDir()
+        {
+            if (_dir != null) return _dir;
+            string exeDir = Path.GetDirectoryName(System.Reflection.Assembly.GetExecutingAssembly().Location);
+            try
+            {
+                string probe = Path.Combine(exeDir, ".ndwrite");
+                File.WriteAllText(probe, "x");
+                File.Delete(probe);
+                _dir = exeDir;
+            }
+            catch
+            {
+                _dir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "NoteDock");
+                try { Directory.CreateDirectory(_dir); } catch { }
+            }
+            return _dir;
+        }
+
+        static string IniPath() { return Path.Combine(StateDir(), "notedock.ini"); }
+
+        public static Config Load()
+        {
+            var c = new Config();
+            try
+            {
+                if (!File.Exists(IniPath())) return c;
+                foreach (string raw in File.ReadAllLines(IniPath()))
+                {
+                    // Notepad writes a BOM; don't let it swallow the first setting.
+                    string line = raw;
+                    if (line.Length > 0 && line[0] == (char)0xFEFF) line = line.Substring(1);
+                    int i = line.IndexOf('=');
+                    if (i <= 0) continue;
+                    string k = line.Substring(0, i).Trim().ToLowerInvariant();
+                    string v = line.Substring(i + 1).Trim();
+                    if (k == "side") c.Side = (v == "left") ? "left" : "right";
+                    else if (k == "theme") c.Theme = (v == "dark") ? "dark" : "light";
+                    else if (k == "pinned") c.Pinned = (v == "1");
+                    else if (k == "hoveropen") c.HoverOpen = (v != "0");
+                    else if (k == "notesdir") c.NotesDir = v;
+                    else if (k == "heightratio")
+                    {
+                        double d;
+                        if (double.TryParse(v, NumberStyles.Float, CultureInfo.InvariantCulture, out d) && d >= 0.3 && d <= 1.0)
+                            c.HeightRatio = d;
+                    }
+                    else if (k == "tabheight")
+                    {
+                        double d;
+                        if (double.TryParse(v, NumberStyles.Float, CultureInfo.InvariantCulture, out d) && d >= 40 && d <= 900)
+                            c.TabHeight = d;
+                    }
+                    else if (k == "animms")
+                    {
+                        double d;
+                        if (double.TryParse(v, NumberStyles.Float, CultureInfo.InvariantCulture, out d) && d >= 0 && d <= 600)
+                            c.AnimMs = d;
+                    }
+                }
+            }
+            catch { }
+            return c;
+        }
+
+        public void Save()
+        {
+            try
+            {
+                var sb = new StringBuilder();
+                sb.AppendLine("# NoteDock settings");
+                sb.AppendLine("side=" + Side);
+                sb.AppendLine("theme=" + Theme);
+                sb.AppendLine("pinned=" + (Pinned ? "1" : "0"));
+                sb.AppendLine("hoveropen=" + (HoverOpen ? "1" : "0"));
+                sb.AppendLine("heightratio=" + HeightRatio.ToString("0.00", CultureInfo.InvariantCulture));
+                sb.AppendLine("tabheight=" + TabHeight.ToString("0", CultureInfo.InvariantCulture));
+                sb.AppendLine("animms=" + AnimMs.ToString("0", CultureInfo.InvariantCulture));
+                sb.AppendLine("notesdir=" + NotesDir);
+                File.WriteAllText(IniPath(), sb.ToString());
+            }
+            catch { }
+        }
+
+        public string ResolvedNotesDir()
+        {
+            string d = NotesDir;
+            if (string.IsNullOrEmpty(d))
+                d = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments), "NoteDock");
+            try { Directory.CreateDirectory(d); } catch { }
+            return d;
+        }
+    }
+
+    // ------------------------------------------------------------------- notes
+
+    public class Note
+    {
+        public string Path;
+        public string Text = "";
+        public bool IsScratch;
+        public DateTime Touched;   // last modified; drives dock ordering
+
+        // The title is the note's NAME - nothing more. It is deliberately independent of
+        // the body: typing in the note must never rewrite the header underneath you.
+        public string Title()
+        {
+            if (IsScratch) return "Scratch";
+            string t = System.IO.Path.GetFileNameWithoutExtension(Path);
+            return string.IsNullOrEmpty(t) ? "Untitled" : t;
+        }
+
+        public static string Sanitize(string title)
+        {
+            var sb = new StringBuilder();
+            char[] bad = System.IO.Path.GetInvalidFileNameChars();
+            foreach (char ch in title)
+                sb.Append(Array.IndexOf(bad, ch) >= 0 ? ' ' : ch);
+            string s = sb.ToString().Trim().TrimEnd('.').Trim();
+            while (s.Contains("  ")) s = s.Replace("  ", " ");
+            if (s.Length > 48) s = s.Substring(0, 48).Trim();
+            if (s.Length == 0) s = "Untitled";
+            return s;
+        }
+    }
+
+    // ------------------------------------------------------------------ window
+
+    public class DockWindow : Window
+    {
+        const double PanelW     = 348;   // full panel width
+        const double HandleW    = 12;    // sliver that stays at the screen edge
+        const double TileBase   = 34;    // dock tile size at rest
+        const double TileGap    = 8;
+        const double DockGlassH = 52;
+        const double DockAreaH  = 104;
+        const double Pad        = 16;    // one spacing unit; everything is 8/16 off this
+        const double HeaderH    = 48;
+        const double DockMargin = 14;    // capsule inset from the panel edges
+        const double DockInset  = 22;    // tile inset: 8px of breathing room inside the capsule
+        const double MinBasis   = 24;    // smallest a tile is allowed to shrink to
+        const double DockPadIn  = 10;    // capsule padding around the tile row
+        const double BodySize   = 13.5;
+        const double MaxMag     = 0.62;  // macOS-style magnification amount
+
+        static readonly FontFamily UiFont   = new FontFamily("Segoe UI Variable Text, Segoe UI");
+        static readonly FontFamily IconFont = new FontFamily("Segoe Fluent Icons, Segoe MDL2 Assets");
+        // Pin the marker glyphs to one font. Left to fallback, U+2611 resolves from Segoe
+        // UI Emoji as a heavy filled box while U+2610 comes from elsewhere as a thin
+        // outline - the two end up wildly mismatched.
+        static readonly FontFamily SymbolFont = new FontFamily("Segoe UI Symbol");
+
+        // Liquid glass: every surface is a translucent slab with a bright specular rim
+        // along its top edge fading to nothing at the bottom, floated over the real DWM
+        // backdrop blur. Palette stays greyscale with a single graphite accent.
+        Brush Ink, Ink60, Ink40, Accent, Hover, Divider, Rim;
+        Brush Glass, GlassBd, Pill, PillHot, AddBg, AddBd;
+        Brush TileBg, TileRim, TileInk, SelBg, SelRim, SelInk;
+        Brush PanelGlass, PanelSolid, SheetBg;
+        string ThumbHex;
+        bool DarkChrome;
+
+        // Vertical gradient, top colour to bottom colour. The workhorse of the glass look.
+        static Brush VGrad(string top, string bottom)
+        {
+            var conv = new BrushConverter();
+            var a = (SolidColorBrush)conv.ConvertFromString(top);
+            var b = (SolidColorBrush)conv.ConvertFromString(bottom);
+            var g = new LinearGradientBrush(a.Color, b.Color, 90);
+            g.Freeze();
+            return g;
+        }
+
+        void ApplyTheme()
+        {
+            if (cfg.Theme == "dark")
+            {
+                Ink   = Frz("#F7F8F8"); Ink60 = Frz("#8A8F98"); Ink40 = Frz("#62666D");
+                Accent = Frz("#E4E5E8");
+                Hover = Frz("#1AFFFFFF"); Divider = Frz("#12FFFFFF");
+                Rim   = VGrad("#4DFFFFFF", "#0AFFFFFF");
+                Glass = VGrad("#26FFFFFF", "#0DFFFFFF");
+                GlassBd = VGrad("#59FFFFFF", "#0FFFFFFF");
+                Pill  = Frz("#4DFFFFFF"); PillHot = Frz("#B3FFFFFF");
+                AddBg = VGrad("#1AFFFFFF", "#08FFFFFF"); AddBd = VGrad("#38FFFFFF", "#0AFFFFFF");
+                TileBg  = VGrad("#2E2F35", "#191A1E");
+                TileRim = VGrad("#3DFFFFFF", "#0AFFFFFF");
+                TileInk = Frz("#A8ADB6");
+                SelBg   = VGrad("#F4F5F7", "#D2D4DA");
+                SelRim  = VGrad("#CCFFFFFF", "#1FFFFFFF");
+                SelInk  = Frz("#0D0E10");
+                PanelGlass = VGrad("#A6212228", "#B80D0E10");
+                PanelSolid = VGrad("#F51A1B20", "#FA0D0E10");
+                SheetBg = Frz("#FF141519");     // fully opaque: nothing bleeds through
+                ThumbHex = "#33FFFFFF";
+                DarkChrome = true;
+            }
+            else
+            {
+                Ink   = Frz("#0D0E10"); Ink60 = Frz("#6B6F76"); Ink40 = Frz("#9CA0A8");
+                Accent = Frz("#24262B");
+                Hover = Frz("#12000000"); Divider = Frz("#12000000");
+                Rim   = VGrad("#D9FFFFFF", "#14000000");
+                Glass = VGrad("#8CFFFFFF", "#33FFFFFF");
+                GlassBd = VGrad("#F2FFFFFF", "#1A000000");
+                Pill  = Frz("#40000000"); PillHot = Frz("#8C000000");
+                AddBg = VGrad("#73FFFFFF", "#1FFFFFFF"); AddBd = VGrad("#FFFFFFFF", "#1F000000");
+                TileBg  = VGrad("#FFFFFFFF", "#E6E7EC");
+                TileRim = VGrad("#FFFFFFFF", "#1F000000");
+                TileInk = Frz("#5A5E66");
+                SelBg   = VGrad("#3C3E45", "#1B1D22");
+                SelRim  = VGrad("#80FFFFFF", "#1F000000");
+                SelInk  = Frz("#FFFFFF");
+                PanelGlass = VGrad("#DEFFFFFF", "#D1F1F2F6");
+                PanelSolid = VGrad("#FCFFFFFF", "#FCF6F7FA");
+                SheetBg = Frz("#FFFAFBFC");     // fully opaque: nothing bleeds through
+                ThumbHex = "#2E000000";
+                DarkChrome = false;
+            }
+        }
+
+        Config cfg;
+        readonly List<Note> notes = new List<Note>();
+        Note current;
+
+        Border root, dockGlass, pinBtn;
+        Grid shell, content;
+        TextBlock savedFlash, hoverLabel, hint, titleHint;
+        RichTextBox editor;
+        TextBox titleBox;
+        Popup slashPopup;
+        StackPanel slashList;
+        Border settingsSheet;
+        bool settingsOpen;
+        readonly List<int> slashVisible = new List<int>();
+        int slashStart = -1, slashSel;
+        DateTime lastSave = DateTime.MinValue;
+        Canvas dockCanvas;
+        TranslateTransform slide;
+
+        readonly List<Border> tiles = new List<Border>();
+        readonly List<double> scale = new List<double>();
+        readonly List<double> target = new List<double>();
+
+        DispatcherTimer magTimer, saveTimer, openTimer, closeTimer, watchTimer;
+        int outTicks;
+
+        List<string> manualOrder;        // user's drag order, by file name
+        int dragIndex = -1;
+        bool dragging;
+        double dragOriginX, dragGrabDx, dragX;
+        bool expanded, suppressChange, magHot, glassOn, menuOpen;
+        IntPtr hwnd = IntPtr.Zero;
+        IntPtr prevForeground = IntPtr.Zero;
+        WF.NotifyIcon tray;
+
+        static Brush Frz(string hex)
+        {
+            var b = (SolidColorBrush)new BrushConverter().ConvertFromString(hex);
+            b.Freeze();
+            return b;
+        }
+
+        // ---------------------------------------------------------------- setup
+
+        public DockWindow()
+        {
+            cfg = Config.Load();
+            ApplyTheme();
+
+            WindowStyle         = WindowStyle.None;
+            ResizeMode          = ResizeMode.NoResize;
+            ShowInTaskbar       = false;
+            Topmost             = true;
+            AllowsTransparency  = false;
+            Background          = Brushes.Transparent;
+            SnapsToDevicePixels = true;
+            UseLayoutRounding   = true;
+            Width  = PanelW;
+            Height = 600;
+            Left   = -20000;    // parked off-screen until the work area is known
+            Top    = 0;
+
+            BuildUi();
+
+            magTimer   = MakeTimer(15,  delegate { StepMagnify(); });
+            saveTimer  = MakeTimer(250, delegate { saveTimer.Stop(); SaveCurrent(true); });
+            openTimer  = MakeTimer(35,  delegate { openTimer.Stop(); if (!expanded) Expand(false); });
+            closeTimer = MakeTimer(220, delegate { closeTimer.Stop(); MaybeCollapse(); });
+            watchTimer = MakeTimer(120, delegate { WatchTick(); });
+
+            MouseEnter  += delegate { closeTimer.Stop(); if (!expanded && cfg.HoverOpen) openTimer.Start(); };
+            MouseLeave  += delegate { openTimer.Stop(); if (expanded) closeTimer.Start(); };
+            Deactivated += delegate { CommitTitle(); SaveCurrent(false); if (expanded) closeTimer.Start(); };
+            PreviewKeyDown += OnKey;
+
+            Microsoft.Win32.SystemEvents.DisplaySettingsChanged += delegate
+            {
+                Dispatcher.BeginInvoke((Action)delegate { Reposition(); });
+            };
+            Application.Current.SessionEnding += delegate { SaveCurrent(false); };
+
+            LoadNotes();
+            BuildDock();
+            SelectNote(notes.Count > 0 ? notes[0] : null, false);
+            SetupTray();
+        }
+
+        static DispatcherTimer MakeTimer(int ms, Action tick)
+        {
+            var t = new DispatcherTimer();
+            t.Interval = TimeSpan.FromMilliseconds(ms);
+            t.Tick += delegate { tick(); };
+            return t;
+        }
+
+        protected override void OnSourceInitialized(EventArgs e)
+        {
+            base.OnSourceInitialized(e);
+            hwnd = new WindowInteropHelper(this).Handle;
+            Native.HideFromAltTab(hwnd);
+
+            glassOn = Native.ApplyGlass(hwnd, DarkChrome);
+            HwndSource src = HwndSource.FromHwnd(hwnd);
+            if (glassOn && src != null && src.CompositionTarget != null)
+                src.CompositionTarget.BackgroundColor = Colors.Transparent;
+            root.Background = PanelBrush();
+            if (src != null) src.AddHook(WndProc);
+
+            Native.RegisterHotKey(hwnd, 1, Native.MOD_CONTROL | Native.MOD_ALT, 0x4E);                    // Ctrl+Alt+N
+            Native.RegisterHotKey(hwnd, 2, Native.MOD_CONTROL | Native.MOD_ALT | Native.MOD_SHIFT, 0x4E); // Ctrl+Alt+Shift+N
+
+            // Warm the visual tree once while parked off-screen (font realisation, first
+            // measure/arrange, glyph caches) so the very first open costs the same as the
+            // thousandth: a window move, nothing more.
+            SetShape(true);
+            UpdateLayout();
+            Dispatcher.BeginInvoke(DispatcherPriority.Loaded, (Action)delegate { Reposition(); });
+        }
+
+        Brush PanelBrush() { return glassOn ? PanelGlass : PanelSolid; }
+
+        // --------------------------------------------------------------- chrome
+
+        void BuildUi()
+        {
+            bool right = cfg.Side == "right";
+
+            root = new Border();
+            root.Background = PanelBrush();
+            // No CornerRadius here: anything outside a rounded root is left unpainted and
+            // composites as black in the corners. DWM already rounds the window for us.
+            root.BorderThickness = new Thickness(1);
+            root.BorderBrush = Rim;          // specular edge of the glass slab
+            shell = new Grid();
+            root.Child = shell;
+
+            var cH = new ColumnDefinition(); cH.Width = new GridLength(HandleW);
+            var cC = new ColumnDefinition(); cC.Width = new GridLength(1, GridUnitType.Star);
+            if (right) { shell.ColumnDefinitions.Add(cH); shell.ColumnDefinitions.Add(cC); }
+            else       { shell.ColumnDefinitions.Add(cC); shell.ColumnDefinitions.Add(cH); }
+
+            // the grip that stays visible at the screen edge
+            var handle = new Border();
+            handle.Background = Brushes.Transparent;
+            handle.Cursor = Cursors.Hand;
+            handle.ToolTip = "Hover or click to open  (Ctrl+Alt+N)";
+            var pill = new Border();
+            pill.Width = 4; pill.Height = 48;
+            pill.CornerRadius = new CornerRadius(2);
+            pill.Background = Pill;
+            pill.HorizontalAlignment = HorizontalAlignment.Center;
+            pill.VerticalAlignment = VerticalAlignment.Center;
+            handle.Child = pill;
+            handle.MouseLeftButtonUp += delegate { if (expanded) Collapse(); else Expand(true); };
+            handle.MouseEnter += delegate { pill.Background = PillHot; };
+            handle.MouseLeave += delegate { pill.Background = Pill; };
+            Grid.SetColumn(handle, right ? 0 : 1);
+            shell.Children.Add(handle);
+
+            content = new Grid();
+            slide = new TranslateTransform();
+            content.RenderTransform = slide;
+            var r0 = new RowDefinition(); r0.Height = new GridLength(HeaderH);
+            var r1 = new RowDefinition(); r1.Height = new GridLength(1, GridUnitType.Star);
+            var r2 = new RowDefinition(); r2.Height = new GridLength(DockAreaH);
+            content.RowDefinitions.Add(r0);
+            content.RowDefinitions.Add(r1);
+            content.RowDefinitions.Add(r2);
+            Grid.SetColumn(content, right ? 1 : 0);
+            shell.Children.Add(content);
+
+            // header ---------------------------------------------------------
+            var header = new Grid();
+            var hc0 = new ColumnDefinition(); hc0.Width = new GridLength(1, GridUnitType.Star);
+            var hc1 = new ColumnDefinition(); hc1.Width = GridLength.Auto;
+            header.ColumnDefinitions.Add(hc0);
+            header.ColumnDefinitions.Add(hc1);
+
+            var titleArea = new Grid();
+            titleArea.VerticalAlignment = VerticalAlignment.Center;
+            titleArea.Margin = new Thickness(Pad, 0, 8, 0);
+            var tc0 = new ColumnDefinition(); tc0.Width = new GridLength(1, GridUnitType.Star);
+            var tc1 = new ColumnDefinition(); tc1.Width = GridLength.Auto;
+            titleArea.ColumnDefinitions.Add(tc0);
+            titleArea.ColumnDefinitions.Add(tc1);
+
+            // The title is editable, and is the same string as line one of the note.
+            titleBox = new TextBox();
+            titleBox.FontFamily = UiFont;
+            titleBox.FontSize = 13;
+            titleBox.FontWeight = FontWeights.SemiBold;
+            titleBox.Foreground = Ink;
+            titleBox.Background = Brushes.Transparent;
+            titleBox.BorderThickness = new Thickness(0);
+            titleBox.Padding = new Thickness(0);
+            titleBox.CaretBrush = Ink;
+            titleBox.SelectionBrush = Accent;
+            titleBox.AcceptsReturn = false;
+            titleBox.MaxLength = 120;
+            titleBox.VerticalContentAlignment = VerticalAlignment.Center;
+            titleBox.SpellCheck.IsEnabled = false;
+            titleBox.TextChanged += OnTitleChanged;
+            titleBox.PreviewKeyDown += OnTitleKey;
+            titleBox.LostFocus += delegate { CommitTitle(); };
+            Grid.SetColumn(titleBox, 0);
+
+            titleHint = new TextBlock();
+            titleHint.Text = "Untitled";
+            titleHint.FontFamily = UiFont;
+            titleHint.FontSize = 13;
+            titleHint.FontWeight = FontWeights.SemiBold;
+            titleHint.Foreground = Ink40;
+            titleHint.VerticalAlignment = VerticalAlignment.Center;
+            titleHint.IsHitTestVisible = false;
+            titleHint.Visibility = Visibility.Collapsed;
+            Grid.SetColumn(titleHint, 0);
+
+            savedFlash = new TextBlock();
+            savedFlash.Text = "saved";
+            savedFlash.FontFamily = UiFont;
+            savedFlash.FontSize = 10.5;
+            savedFlash.Foreground = Ink40;
+            savedFlash.Opacity = 0;
+            savedFlash.Margin = new Thickness(10, 1, 0, 0);
+            savedFlash.VerticalAlignment = VerticalAlignment.Center;
+            Grid.SetColumn(savedFlash, 1);
+
+            titleArea.Children.Add(titleBox);
+            titleArea.Children.Add(titleHint);
+            titleArea.Children.Add(savedFlash);
+            Grid.SetColumn(titleArea, 0);
+            header.Children.Add(titleArea);
+
+            var btns = new StackPanel();
+            btns.Orientation = Orientation.Horizontal;
+            btns.VerticalAlignment = VerticalAlignment.Center;
+            btns.Margin = new Thickness(0, 0, 10, 0);
+            btns.Children.Add(IconButton(((char)0xE713).ToString(), "Settings", ToggleSettings));
+            pinBtn = IconButton("", "Keep open (pin)", TogglePin);
+            btns.Children.Add(pinBtn);
+            btns.Children.Add(IconButton(right ? "" : "", "Hide  (Esc)", Collapse));
+            Grid.SetColumn(btns, 1);
+            header.Children.Add(btns);
+
+            var headerWrap = new Border();
+            headerWrap.BorderBrush = Divider;
+            headerWrap.BorderThickness = new Thickness(0, 0, 0, 1);
+            headerWrap.Child = header;
+            Grid.SetRow(headerWrap, 0);
+            content.Children.Add(headerWrap);
+
+            // editor ---------------------------------------------------------
+            editor = new RichTextBox();
+            editor.AcceptsTab = true;
+            editor.VerticalScrollBarVisibility = ScrollBarVisibility.Auto;
+            editor.HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled;
+            editor.Background = Brushes.Transparent;
+            editor.BorderThickness = new Thickness(0);
+            editor.Foreground = Ink;
+            editor.CaretBrush = Ink;
+            editor.SelectionBrush = Accent;
+            editor.FontFamily = UiFont;
+            editor.FontSize = BodySize;
+            editor.Padding = new Thickness(Pad, 12, 10, 16);
+            editor.Margin = new Thickness(0, 0, 6, 0);
+            editor.SpellCheck.IsEnabled = false;
+            editor.AutoWordSelection = false;
+            editor.TextChanged += OnTextChanged;
+            editor.PreviewKeyDown += OnEditorKey;
+            editor.PreviewMouseLeftButtonDown += OnEditorClick;
+            // Paste as plain text only: rich paste would smuggle in fonts, colours and
+            // List/Table blocks that have no representation in a .txt file.
+            DataObject.AddPastingHandler(editor, OnPaste);
+            SetEditorText("");
+            try
+            {
+                editor.Resources.MergedDictionaries.Add(
+                    (ResourceDictionary)XamlReader.Parse(ScrollBarXaml.Replace("THUMBCOLOR", ThumbHex)));
+            }
+            catch { }
+            Grid.SetRow(editor, 1);
+            content.Children.Add(editor);
+
+            hint = new TextBlock();
+            hint.Text = "Start typing...";
+            hint.FontFamily = UiFont;
+            hint.FontSize = 13.5;
+            hint.Foreground = Ink40;
+            hint.Margin = new Thickness(Pad + 3, 14, 0, 0);
+            hint.VerticalAlignment = VerticalAlignment.Top;
+            hint.HorizontalAlignment = HorizontalAlignment.Left;
+            hint.IsHitTestVisible = false;
+            Grid.SetRow(hint, 1);
+            content.Children.Add(hint);
+
+            // slash-command menu ------------------------------------------------
+            slashList = new StackPanel();
+            var slashCard = new Border();
+            slashCard.Background = SheetBg;             // opaque: it is its own window
+            slashCard.BorderBrush = GlassBd;
+            slashCard.BorderThickness = new Thickness(1);
+            slashCard.CornerRadius = new CornerRadius(12);
+            slashCard.Padding = new Thickness(6);
+            slashCard.MinWidth = 256;
+            slashCard.Child = slashList;
+            var slashShadow = new DropShadowEffect();
+            slashShadow.Color = Colors.Black;
+            slashShadow.Opacity = DarkChrome ? 0.55 : 0.22;
+            slashShadow.BlurRadius = 16;
+            slashShadow.ShadowDepth = 3;
+            slashShadow.Direction = 270;
+            slashCard.Effect = slashShadow;
+
+            slashPopup = new Popup();
+            slashPopup.AllowsTransparency = true;
+            slashPopup.StaysOpen = true;
+            slashPopup.PlacementTarget = editor;
+            slashPopup.Placement = PlacementMode.RelativePoint;
+            slashPopup.Child = slashCard;
+            Grid.SetRow(slashPopup, 1);
+            content.Children.Add(slashPopup);
+
+            BuildSettingsSheet(content);
+
+            // dock -------------------------------------------------------------
+            var dockArea = new Grid();
+
+            dockGlass = new Border();
+            dockGlass.Height = DockGlassH;
+            dockGlass.VerticalAlignment = VerticalAlignment.Bottom;
+            dockGlass.HorizontalAlignment = HorizontalAlignment.Center;   // hugs the tiles
+            dockGlass.Margin = new Thickness(0, 0, 0, DockMargin);
+            dockGlass.CornerRadius = new CornerRadius(DockGlassH / 2);   // capsule
+            dockGlass.Background = Glass;
+            dockGlass.BorderBrush = GlassBd;
+            dockGlass.BorderThickness = new Thickness(1);
+            var dockShadow = new DropShadowEffect();
+            dockShadow.Color = Colors.Black;
+            dockShadow.Opacity = DarkChrome ? 0.45 : 0.16;
+            dockShadow.BlurRadius = 20;
+            dockShadow.ShadowDepth = 5;
+            dockShadow.Direction = 270;
+            dockGlass.Effect = dockShadow;
+            dockArea.Children.Add(dockGlass);
+
+            dockCanvas = new Canvas();
+            dockCanvas.Background = Brushes.Transparent;
+            dockCanvas.ClipToBounds = false;
+            dockCanvas.MouseMove += delegate(object s, MouseEventArgs e)
+            {
+                double x = e.GetPosition(dockCanvas).X;
+                if (dragging) return;                 // no magnification mid-drag
+                magHot = true;
+                Magnify(x);
+            };
+            dockCanvas.MouseLeave += delegate { magHot = false; Magnify(-9999); SetHoverLabel(null); };
+            dockCanvas.SizeChanged += delegate { ApplyTileLayout(); };
+            dockArea.Children.Add(dockCanvas);
+
+            hoverLabel = new TextBlock();
+            hoverLabel.FontFamily = UiFont;
+            hoverLabel.FontSize = 11;
+            hoverLabel.Foreground = Ink60;
+            hoverLabel.HorizontalAlignment = HorizontalAlignment.Center;
+            hoverLabel.VerticalAlignment = VerticalAlignment.Top;
+            hoverLabel.Margin = new Thickness(Pad, 8, Pad, 0);
+            hoverLabel.TextTrimming = TextTrimming.CharacterEllipsis;
+            hoverLabel.IsHitTestVisible = false;
+            hoverLabel.Opacity = 0;
+            dockArea.Children.Add(hoverLabel);
+
+            Grid.SetRow(dockArea, 2);
+            content.Children.Add(dockArea);
+
+            Content = root;
+            UpdatePinVisual();
+        }
+
+        // ---- settings sheet --------------------------------------------------
+        // Everything that used to be buried in the tray menu, as real controls.
+
+        void BuildSettingsSheet(Grid content)
+        {
+            settingsSheet = new Border();
+            settingsSheet.Background = SheetBg;         // opaque: it covers the note
+            settingsSheet.Visibility = Visibility.Collapsed;
+
+            var sv = new ScrollViewer();
+            sv.VerticalScrollBarVisibility = ScrollBarVisibility.Auto;
+            sv.HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled;
+            try { sv.Resources.MergedDictionaries.Add((ResourceDictionary)XamlReader.Parse(ScrollBarXaml.Replace("THUMBCOLOR", ThumbHex))); }
+            catch { }
+
+            var sp = new StackPanel();
+            sp.Margin = new Thickness(Pad, 4, Pad, 18);
+
+            sp.Children.Add(SectionLabel("APPEARANCE"));
+            sp.Children.Add(SettingRow("Theme", Segmented(new string[] { "Light", "Dark" },
+                cfg.Theme == "dark" ? 1 : 0, delegate(int i) { SetTheme(i == 1 ? "dark" : "light"); })));
+            sp.Children.Add(SettingRow("Dock side", Segmented(new string[] { "Left", "Right" },
+                cfg.Side == "left" ? 0 : 1, delegate(int i) { SetSide(i == 0 ? "left" : "right"); })));
+
+            sp.Children.Add(SectionLabel("BEHAVIOUR"));
+            sp.Children.Add(SettingRow("Open on hover", Switch(cfg.HoverOpen,
+                delegate(bool v) { cfg.HoverOpen = v; cfg.Save(); })));
+            sp.Children.Add(SettingRow("Keep panel open", Switch(cfg.Pinned,
+                delegate(bool v) { cfg.Pinned = v; cfg.Save(); UpdatePinVisual(); })));
+            sp.Children.Add(SettingRow("Start with Windows", Switch(IsStartupOn(),
+                delegate(bool v) { SetStartup(v); })));
+
+            sp.Children.Add(SectionLabel("NOTES"));
+            sp.Children.Add(ActionRow("Open notes folder", delegate
+            {
+                try { System.Diagnostics.Process.Start("explorer.exe", "\"" + cfg.ResolvedNotesDir() + "\""); }
+                catch { }
+            }));
+            sp.Children.Add(ActionRow("Keyboard shortcuts", delegate { ShowShortcuts(); }));
+            sp.Children.Add(ActionRow("Quit NoteDock", delegate { ExitApp(); }));
+
+            sv.Content = sp;
+            settingsSheet.Child = sv;
+            Grid.SetRow(settingsSheet, 1);
+            content.Children.Add(settingsSheet);
+        }
+
+        void ToggleSettings()
+        {
+            settingsOpen = !settingsOpen;
+            HideSlash();
+            if (settingsSheet != null)
+                settingsSheet.Visibility = settingsOpen ? Visibility.Visible : Visibility.Collapsed;
+            if (!settingsOpen) UpdateHints();
+            else hint.Visibility = Visibility.Collapsed;
+        }
+
+        TextBlock SectionLabel(string s)
+        {
+            var t = new TextBlock();
+            t.Text = s;
+            t.FontFamily = UiFont;
+            t.FontSize = 10;
+            t.FontWeight = FontWeights.SemiBold;
+            t.Foreground = Ink40;
+            t.Margin = new Thickness(0, 16, 0, 4);
+            return t;
+        }
+
+        FrameworkElement SettingRow(string label, UIElement control)
+        {
+            var g = new Grid();
+            g.Margin = new Thickness(0, 6, 0, 6);
+            var c0 = new ColumnDefinition(); c0.Width = new GridLength(1, GridUnitType.Star);
+            var c1 = new ColumnDefinition(); c1.Width = GridLength.Auto;
+            g.ColumnDefinitions.Add(c0);
+            g.ColumnDefinitions.Add(c1);
+
+            var t = new TextBlock();
+            t.Text = label;
+            t.FontFamily = UiFont;
+            t.FontSize = 12.5;
+            t.Foreground = Ink;
+            t.VerticalAlignment = VerticalAlignment.Center;
+            Grid.SetColumn(t, 0);
+            g.Children.Add(t);
+
+            var fe = control as FrameworkElement;
+            if (fe != null) fe.VerticalAlignment = VerticalAlignment.Center;
+            Grid.SetColumn(control, 1);
+            g.Children.Add(control);
+            return g;
+        }
+
+        Border Switch(bool on, Action<bool> changed)
+        {
+            var track = new Border();
+            track.Width = 40; track.Height = 22;
+            track.CornerRadius = new CornerRadius(11);
+            track.Cursor = Cursors.Hand;
+
+            var knob = new Border();
+            knob.Width = 16; knob.Height = 16;
+            knob.CornerRadius = new CornerRadius(8);
+            knob.VerticalAlignment = VerticalAlignment.Center;
+            track.Child = knob;
+
+            bool state = on;
+            Action paint = delegate
+            {
+                track.Background = state ? Accent : (DarkChrome ? Frz("#2EFFFFFF") : Frz("#24000000"));
+                knob.HorizontalAlignment = state ? HorizontalAlignment.Right : HorizontalAlignment.Left;
+                knob.Margin = state ? new Thickness(0, 0, 3, 0) : new Thickness(3, 0, 0, 0);
+                knob.Background = state ? SelInk : Frz("#FFFFFFFF");
+            };
+            paint();
+            track.MouseLeftButtonUp += delegate { state = !state; paint(); changed(state); };
+            return track;
+        }
+
+        StackPanel Segmented(string[] labels, int sel, Action<int> pick)
+        {
+            var sp = new StackPanel();
+            sp.Orientation = Orientation.Horizontal;
+            var cells = new List<Border>();
+            int cur = sel;
+            Action paint = null;
+
+            for (int i = 0; i < labels.Length; i++)
+            {
+                int me = i;
+                var b = new Border();
+                b.CornerRadius = new CornerRadius(6);
+                b.Padding = new Thickness(11, 4, 11, 4);
+                b.Margin = new Thickness(i == 0 ? 0 : 6, 0, 0, 0);
+                b.Cursor = Cursors.Hand;
+                var t = new TextBlock();
+                t.Text = labels[i];
+                t.FontFamily = UiFont;
+                t.FontSize = 12;
+                b.Child = t;
+                b.MouseLeftButtonUp += delegate { cur = me; paint(); pick(me); };
+                cells.Add(b);
+                sp.Children.Add(b);
+            }
+            paint = delegate
+            {
+                for (int i = 0; i < cells.Count; i++)
+                {
+                    bool on = (i == cur);
+                    cells[i].Background = on ? Accent : (DarkChrome ? Frz("#1AFFFFFF") : Frz("#0F000000"));
+                    ((TextBlock)cells[i].Child).Foreground = on ? SelInk : Ink60;
+                }
+            };
+            paint();
+            return sp;
+        }
+
+        FrameworkElement ActionRow(string label, Action a)
+        {
+            var b = new Border();
+            b.CornerRadius = new CornerRadius(6);
+            b.Padding = new Thickness(8, 9, 8, 9);
+            b.Margin = new Thickness(-8, 1, -8, 1);
+            b.Background = Brushes.Transparent;
+            b.Cursor = Cursors.Hand;
+            var t = new TextBlock();
+            t.Text = label;
+            t.FontFamily = UiFont;
+            t.FontSize = 12.5;
+            t.Foreground = Ink;
+            b.Child = t;
+            b.MouseEnter += delegate { b.Background = Hover; };
+            b.MouseLeave += delegate { b.Background = Brushes.Transparent; };
+            b.MouseLeftButtonUp += delegate { a(); };
+            return b;
+        }
+
+        Border IconButton(string glyph, string tip, Action onClick)
+        {
+            var b = new Border();
+            b.Width = 28; b.Height = 28;
+            b.CornerRadius = new CornerRadius(6);
+            b.Background = Brushes.Transparent;
+            b.Cursor = Cursors.Hand;
+            b.ToolTip = tip;
+            var t = new TextBlock();
+            t.Text = glyph;
+            t.FontFamily = IconFont;
+            t.FontSize = 12;
+            t.Foreground = Ink60;
+            t.HorizontalAlignment = HorizontalAlignment.Center;
+            t.VerticalAlignment = VerticalAlignment.Center;
+            b.Child = t;
+            b.MouseEnter += delegate { b.Background = Hover; t.Foreground = Ink; };
+            b.MouseLeave += delegate
+            {
+                b.Background = Brushes.Transparent;
+                t.Foreground = Ink60;
+                UpdatePinVisual();
+            };
+            b.MouseLeftButtonUp += delegate { onClick(); };
+            return b;
+        }
+
+        // ---------------------------------------------------------------- notes
+
+        // First run only: create the notes almost everyone ends up making anyway. A marker
+        // file records that we have done it, so deleting them keeps them deleted.
+        void SeedDefaults(string dir)
+        {
+            try
+            {
+                string marker = Path.Combine(dir, ".notedock-seeded");
+                if (File.Exists(marker)) return;
+                var enc = new UTF8Encoding(false);
+
+                if (Directory.GetFiles(dir, "*.txt").Length == 0)
+                {
+                    File.WriteAllText(Path.Combine(dir, "Scratch.txt"), "", enc);
+                    File.WriteAllText(Path.Combine(dir, "To-do.txt"), "[ ] \r\n[ ] \r\n", enc);
+                    File.WriteAllText(Path.Combine(dir, "Ideas.txt"), "", enc);
+                    File.WriteAllText(Path.Combine(dir, "Links.txt"), "", enc);
+                    try
+                    {
+                        File.WriteAllLines(Path.Combine(dir, ".notedock-order"),
+                            new string[] { "Scratch.txt", "To-do.txt", "Ideas.txt", "Links.txt" }, enc);
+                    }
+                    catch { }
+                }
+                File.WriteAllText(marker, DateTime.Now.ToString("u"), enc);
+            }
+            catch { }
+        }
+
+        void LoadNotes()
+        {
+            notes.Clear();
+            string seedDir = cfg.ResolvedNotesDir();
+            SeedDefaults(seedDir);
+            LoadOrder();
+            string dir = seedDir;
+            string scratch = Path.Combine(dir, "Scratch.txt");
+            try { if (!File.Exists(scratch)) File.WriteAllText(scratch, "", new UTF8Encoding(false)); }
+            catch { }
+
+            var files = new List<string>();
+            try { files.AddRange(Directory.GetFiles(dir, "*.txt")); } catch { }
+            files.Sort(delegate(string a, string b)
+            {
+                bool sa = Path.GetFileName(a).Equals("Scratch.txt", StringComparison.OrdinalIgnoreCase);
+                bool sb = Path.GetFileName(b).Equals("Scratch.txt", StringComparison.OrdinalIgnoreCase);
+                if (sa != sb) return sa ? -1 : 1;
+                DateTime ca = DateTime.MinValue, cb = DateTime.MinValue;
+                try { ca = File.GetCreationTime(a); } catch { }
+                try { cb = File.GetCreationTime(b); } catch { }
+                int cmp = ca.CompareTo(cb);
+                return cmp != 0 ? cmp : string.Compare(a, b, StringComparison.OrdinalIgnoreCase);
+            });
+
+            foreach (string f in files)
+            {
+                var n = new Note();
+                n.Path = f;
+                n.IsScratch = Path.GetFileName(f).Equals("Scratch.txt", StringComparison.OrdinalIgnoreCase);
+                try { n.Text = File.ReadAllText(f); } catch { n.Text = ""; }
+                try { n.Touched = File.GetLastWriteTime(f); } catch { n.Touched = DateTime.MinValue; }
+                notes.Add(n);
+            }
+        }
+
+        void SelectNote(Note n, bool focus)
+        {
+            CommitTitle();
+            if (current != null && !ReferenceEquals(current, n)) SaveCurrent(false);
+            current = n;
+            suppressChange = true;
+            SetEditorText((n == null) ? "" : n.Text);
+            titleBox.Text = (n == null) ? "" : n.Title();
+            suppressChange = false;
+            editor.CaretPosition = editor.Document.ContentEnd;
+            HideSlash();
+            titleBox.IsReadOnly = (n == null) || n.IsScratch;
+            UpdateHints();
+            RefreshSelection();
+            if (focus) { editor.Focus(); Keyboard.Focus(editor); }
+        }
+
+        void UpdateHints()
+        {
+            hint.Visibility = (current != null && string.IsNullOrEmpty(current.Text))
+                ? Visibility.Visible : Visibility.Collapsed;
+            titleHint.Visibility = (current != null && !current.IsScratch && titleBox.Text.Length == 0)
+                ? Visibility.Visible : Visibility.Collapsed;
+        }
+
+        // ---- plain-text <-> document ----------------------------------------
+        // The document is strictly one Paragraph per line and nothing else, so the file on
+        // disk stays exactly the plain text you see. Styling is applied to the paragraph,
+        // never to the characters, so the markers ("# ", "- ", "[ ] ") remain real text.
+
+        // Real characters, not programmer syntax: a bullet is a bullet and a checkbox is a
+        // checkbox, in the app AND in Notepad. Heading markers are the one thing that has
+        // no glyph, so those live on Paragraph.Tag and are never shown - only re-attached
+        // when the line is written back to disk.
+        static readonly string BulletMark = new string((char)0x2022, 1) + " ";   // bullet
+        static readonly string BoxOpen    = new string((char)0x2610, 1) + " ";   // empty box
+        static readonly string BoxDone    = new string((char)0x2611, 1) + " ";   // ticked box
+        static readonly string DividerStr = new string((char)0x2500, 14);        // rule
+
+        // Visible text of a paragraph (never includes the heading marker).
+        static string ParaText(Paragraph p)
+        {
+            if (p == null) return "";
+            return new TextRange(p.ContentStart, p.ContentEnd).Text.Replace("\r", "").Replace("\n", "");
+        }
+
+        static string ParaTag(Paragraph p)
+        {
+            if (p == null) return "";
+            return (p.Tag as string) ?? "";
+        }
+
+        // What actually gets written to the file.
+        static string ParaFull(Paragraph p) { return ParaTag(p) + ParaText(p); }
+
+        string EditorText()
+        {
+            var sb = new StringBuilder();
+            bool first = true;
+            foreach (Block b in editor.Document.Blocks)
+            {
+                if (!first) sb.Append("\r\n");
+                first = false;
+                Paragraph p = b as Paragraph;
+                if (p != null) sb.Append(ParaFull(p));
+                else
+                {
+                    // Belt and braces: a List/Table block should never appear now that
+                    // paste is forced to plain text, but never silently drop its text.
+                    sb.Append(new TextRange(b.ContentStart, b.ContentEnd).Text
+                        .Replace("\r\n", "\n").Replace("\r", "\n").TrimEnd('\n'));
+                }
+            }
+            return sb.ToString();
+        }
+
+        // Peel the heading marker off, and upgrade old ASCII markers to real glyphs.
+        static void SplitLine(string line, out string tag, out string body)
+        {
+            tag = "";
+            body = line ?? "";
+            if (body.StartsWith("### "))     { tag = "### "; body = body.Substring(4); }
+            else if (body.StartsWith("## ")) { tag = "## ";  body = body.Substring(3); }
+            else if (body.StartsWith("# "))  { tag = "# ";   body = body.Substring(2); }
+
+            if (body.StartsWith("- ") || body.StartsWith("* ")) body = BulletMark + body.Substring(2);
+            else if (body.StartsWith("[ ] ")) body = BoxOpen + body.Substring(4);
+            else if (body.StartsWith("[] "))  body = BoxOpen + body.Substring(3);
+            else if (body.StartsWith("[x] ") || body.StartsWith("[X] ")) body = BoxDone + body.Substring(4);
+        }
+
+        void SetEditorText(string s)
+        {
+            var doc = new FlowDocument();
+            doc.PagePadding = new Thickness(0);
+            doc.FontFamily = UiFont;
+            doc.FontSize = BodySize;
+            doc.Foreground = Ink;
+            string norm = (s ?? "").Replace("\r\n", "\n").Replace("\r", "\n");
+            foreach (string line in norm.Split('\n'))
+            {
+                string tag, body;
+                SplitLine(line, out tag, out body);
+                var p = new Paragraph();
+                p.Tag = tag;
+                FillParagraph(p, body);
+                StyleParagraph(p, body);
+                doc.Blocks.Add(p);
+            }
+            if (doc.Blocks.Count == 0) doc.Blocks.Add(new Paragraph());
+            editor.Document = doc;
+        }
+
+        static bool IsDone(string t)
+        {
+            return t != null && t.TrimStart().StartsWith(BoxDone);
+        }
+
+        void StyleParagraph(Paragraph p, string body)
+        {
+            if (p == null) return;
+            string tag = ParaTag(p);
+            string t = body ?? "";
+            double size = BodySize, top = 0;
+            FontWeight w = FontWeights.Normal;
+            Brush fg = Ink;
+
+            if (tag == "# ")        { size = BodySize + 7; w = FontWeights.Bold;     top = 12; }
+            else if (tag == "## ")  { size = BodySize + 4; w = FontWeights.SemiBold; top = 10; }
+            else if (tag == "### ") { size = BodySize + 2; w = FontWeights.SemiBold; top = 8; }
+            else if (IsDone(t))     { fg = Ink40; }
+
+            // Only touch what actually changed - every set is an undo unit.
+            if (p.FontSize != size) p.FontSize = size;
+            if (p.FontWeight != w) p.FontWeight = w;
+            if (!ReferenceEquals(p.Foreground, fg)) p.Foreground = fg;
+            var m = new Thickness(0, top, 0, 0);
+            if (p.Margin != m) p.Margin = m;
+        }
+
+        // Bullets and checkboxes carry on to the next line when you press Enter.
+        static string ListPrefix(string t)
+        {
+            if (t == null) return null;
+            int lead = 0;
+            while (lead < t.Length && (t[lead] == ' ' || t[lead] == '\t')) lead++;
+            string indent = t.Substring(0, lead), body = t.Substring(lead);
+            if (body.StartsWith(BoxOpen) || body.StartsWith(BoxDone)) return indent + BoxOpen;
+            if (body.StartsWith(BulletMark)) return indent + BulletMark;
+            return null;
+        }
+
+        // The bullet / tick-box lead character, including its trailing space.
+        static string MarkerOf(string body)
+        {
+            if (body == null) return "";
+            int lead = 0;
+            while (lead < body.Length && (body[lead] == ' ' || body[lead] == '\t')) lead++;
+            string b = body.Substring(lead);
+            if (b.StartsWith(BoxOpen) || b.StartsWith(BoxDone) || b.StartsWith(BulletMark))
+                return body.Substring(0, lead + 2);
+            return "";
+        }
+
+        // Markers get their own Run so they can be drawn bigger than the text they label.
+        void FillParagraph(Paragraph p, string body)
+        {
+            p.Inlines.Clear();
+            string mk = MarkerOf(body);
+            if (mk.Length > 0)
+            {
+                var rm = new Run(mk);
+                rm.FontFamily = SymbolFont;
+                rm.FontSize = BodySize * 1.35;
+                rm.Foreground = IsDone(body) ? Ink40 : Ink60;
+                rm.BaselineAlignment = BaselineAlignment.Center;
+                p.Inlines.Add(rm);
+                p.Inlines.Add(new Run(body.Substring(mk.Length)));
+            }
+            else
+            {
+                p.Inlines.Add(new Run(body));
+            }
+        }
+
+        // Character offset -> TextPointer, walking across the runs of a paragraph.
+        static TextPointer PointerAt(Paragraph p, int offset)
+        {
+            TextPointer tp = p.ContentStart;
+            int seen = 0;
+            while (tp != null)
+            {
+                if (tp.GetPointerContext(LogicalDirection.Forward) == TextPointerContext.Text)
+                {
+                    int len = tp.GetTextRunLength(LogicalDirection.Forward);
+                    if (seen + len >= offset)
+                    {
+                        TextPointer r = tp.GetPositionAtOffset(offset - seen);
+                        if (r != null) return r;
+                        break;
+                    }
+                    seen += len;
+                    tp = tp.GetPositionAtOffset(len);
+                }
+                else tp = tp.GetNextContextPosition(LogicalDirection.Forward);
+            }
+            return p.ContentEnd;
+        }
+
+        // Rebuild a paragraph's text in one shot, optionally restoring the caret.
+        void ReplaceParagraph(Paragraph p, string tag, string body, int caret)
+        {
+            suppressChange = true;
+            p.Tag = tag;
+            FillParagraph(p, body);
+            suppressChange = false;
+            StyleParagraph(p, body);
+            if (caret >= 0)
+            {
+                TextPointer np = PointerAt(p, Math.Min(caret, body.Length));
+                if (np != null) editor.CaretPosition = np;
+            }
+        }
+
+        // Typing right after a marker can pull the marker's big font into the new text.
+        // Detect that the run structure has drifted and rebuild it, caret intact.
+        void EnsureRuns(Paragraph p)
+        {
+            if (p == null) return;
+            string body = ParaText(p);
+            string mk = MarkerOf(body);
+            bool ok;
+            if (mk.Length == 0)
+            {
+                ok = p.Inlines.Count <= 1;
+            }
+            else
+            {
+                Run r0 = p.Inlines.FirstInline as Run;
+                ok = (p.Inlines.Count == 2) && (r0 != null) && (r0.Text == mk);
+            }
+            if (ok) return;
+            int caret = new TextRange(p.ContentStart, editor.CaretPosition).Text.Length;
+            ReplaceParagraph(p, ParaTag(p), body, caret);
+        }
+
+        // Turn what you type into the real thing as you type it: "- " becomes a bullet,
+        // "[] " becomes a checkbox, "# " becomes a heading and the marker disappears.
+        bool AutoFormat(Paragraph p)
+        {
+            if (p == null) return false;
+            string raw = ParaText(p), tag = ParaTag(p);
+            string nb = raw, ntag = tag;
+
+            if (tag == "")
+            {
+                if (raw.StartsWith("### "))     { ntag = "### "; nb = raw.Substring(4); }
+                else if (raw.StartsWith("## ")) { ntag = "## ";  nb = raw.Substring(3); }
+                else if (raw.StartsWith("# "))  { ntag = "# ";   nb = raw.Substring(2); }
+            }
+            if (nb.StartsWith("- ") || nb.StartsWith("* ")) nb = BulletMark + nb.Substring(2);
+            else if (nb.StartsWith("[] "))  nb = BoxOpen + nb.Substring(3);
+            else if (nb.StartsWith("[ ] ")) nb = BoxOpen + nb.Substring(4);
+            else if (nb.StartsWith("[x] ") || nb.StartsWith("[X] ")) nb = BoxDone + nb.Substring(4);
+
+            if (nb == raw && ntag == tag) return false;
+            int caret = new TextRange(p.ContentStart, editor.CaretPosition).Text.Length;
+            ReplaceParagraph(p, ntag, nb, caret + (nb.Length - raw.Length));
+            return true;
+        }
+
+        // Body edits touch the body only. The header is left completely alone.
+        void OnTextChanged(object sender, TextChangedEventArgs e)
+        {
+            if (suppressChange || current == null) return;
+            TextPointer cp = editor.CaretPosition;
+            Paragraph p = (cp == null) ? null : cp.Paragraph;
+            if (p != null && !AutoFormat(p))
+            {
+                EnsureRuns(p);
+                StyleParagraph(p, ParaText(p));
+            }
+            current.Text = EditorText();
+            UpdateHints();
+            UpdateSlash();
+            QueueSave();
+        }
+
+        static void OnPaste(object sender, DataObjectPastingEventArgs e)
+        {
+            if (e.SourceDataObject == null || !e.SourceDataObject.GetDataPresent(DataFormats.UnicodeText, true))
+            {
+                e.CancelCommand();
+                return;
+            }
+            e.FormatToApply = DataFormats.UnicodeText;
+        }
+
+        void OnEditorKey(object sender, KeyEventArgs e)
+        {
+            if (slashPopup != null && slashPopup.IsOpen)
+            {
+                if (e.Key == Key.Down)   { MoveSlash(1);  e.Handled = true; return; }
+                if (e.Key == Key.Up)     { MoveSlash(-1); e.Handled = true; return; }
+                if (e.Key == Key.Escape) { HideSlash();   e.Handled = true; return; }
+                if (e.Key == Key.Enter || e.Key == Key.Tab) { ApplySlash(slashSel); e.Handled = true; return; }
+            }
+
+            if (e.Key != Key.Return) return;
+            if ((Keyboard.Modifiers & ModifierKeys.Shift) == ModifierKeys.Shift) return;
+
+            TextPointer cp = editor.CaretPosition;
+            Paragraph p = (cp == null) ? null : cp.Paragraph;
+            if (p == null) return;
+            string t = ParaText(p);
+            string prefix = ListPrefix(t);
+            if (prefix == null) return;
+
+            // Enter on an empty list item ends the list rather than adding another marker.
+            if (t.Trim() == prefix.Trim())
+            {
+                p.Inlines.Clear();
+                StyleParagraph(p, "");
+                e.Handled = true;
+                return;
+            }
+
+            e.Handled = true;
+            TextPointer np = cp.InsertParagraphBreak();
+            editor.CaretPosition = np;
+            Paragraph newp = np.Paragraph;
+            if (newp == null) return;
+            var run = new Run(prefix);
+            if (newp.Inlines.FirstInline != null) newp.Inlines.InsertBefore(newp.Inlines.FirstInline, run);
+            else newp.Inlines.Add(run);
+            editor.CaretPosition = run.ContentEnd;
+            StyleParagraph(newp, ParaText(newp));
+        }
+
+        // Clicking the [ ] marker ticks it; clicking anywhere else just places the caret.
+        void OnEditorClick(object sender, MouseButtonEventArgs e)
+        {
+            TextPointer tp = editor.GetPositionFromPoint(e.GetPosition(editor), false);
+            if (tp == null) return;
+            Paragraph p = tp.Paragraph;
+            if (p == null) return;
+            string t = ParaText(p);
+
+            int lead = 0;
+            while (lead < t.Length && (t[lead] == ' ' || t[lead] == '\t')) lead++;
+            if (lead >= t.Length) return;
+            char c = t[lead];
+            bool open = (c == (char)0x2610), done = (c == (char)0x2611);
+            if (!open && !done) return;
+
+            int idx = new TextRange(p.ContentStart, tp).Text.Length;
+            if (idx < lead || idx > lead + 1) return;
+
+            string nt = t.Substring(0, lead) + (open ? (char)0x2611 : (char)0x2610) + t.Substring(lead + 1);
+            ReplaceParagraph(p, ParaTag(p), nt, -1);
+            if (current != null) { current.Text = EditorText(); QueueSave(); }
+            e.Handled = true;
+        }
+
+        void OnTitleChanged(object sender, TextChangedEventArgs e)
+        {
+            if (suppressChange || current == null || current.IsScratch) return;
+            UpdateHints();   // the rename itself waits for CommitTitle
+        }
+
+        void OnTitleKey(object sender, KeyEventArgs e)
+        {
+            if (e.Key == Key.Enter || e.Key == Key.Down)
+            {
+                CommitTitle();
+                editor.Focus();
+                Keyboard.Focus(editor);
+                e.Handled = true;
+            }
+        }
+
+        // Renaming the file is deferred until you finish editing the title - on Enter, on
+        // focus leaving the field, on switching notes, or on close. Renaming per keystroke
+        // would churn the file on disk once per character.
+        void CommitTitle()
+        {
+            if (current == null || current.IsScratch || titleBox == null) return;
+            string want = Note.Sanitize(titleBox.Text);
+            string have = Path.GetFileNameWithoutExtension(current.Path);
+            if (string.Equals(want, have, StringComparison.Ordinal)) return;
+
+            string dir = Path.GetDirectoryName(current.Path);
+            string cand = Path.Combine(dir, want + ".txt");
+            int k = 2;
+            while (!Same(cand, current.Path) && File.Exists(cand) && k < 500)
+            {
+                cand = Path.Combine(dir, want + " " + k + ".txt");
+                k++;
+            }
+            if (Same(cand, current.Path) || File.Exists(cand)) return;
+
+            string oldName = Path.GetFileName(current.Path);
+            try
+            {
+                File.Move(current.Path, cand);
+                current.Path = cand;
+            }
+            catch { return; }
+
+            if (manualOrder != null)
+            {
+                int oi = manualOrder.IndexOf(oldName);
+                if (oi >= 0)
+                {
+                    manualOrder[oi] = Path.GetFileName(cand);
+                    try { File.WriteAllLines(OrderPath(), manualOrder.ToArray(), new UTF8Encoding(false)); }
+                    catch { }
+                }
+            }
+
+            suppressChange = true;
+            titleBox.Text = current.Title();
+            suppressChange = false;
+            RefreshTileFace(current);
+            UpdateHints();
+        }
+
+        // Autosave: 250 ms after you stop typing, AND at least every 1.5 s while you keep
+        // typing - a pure debounce would never fire during a long uninterrupted burst.
+        void QueueSave()
+        {
+            if ((DateTime.UtcNow - lastSave).TotalMilliseconds > 1500)
+            {
+                saveTimer.Stop();
+                SaveCurrent(true);
+                return;
+            }
+            saveTimer.Stop();
+            saveTimer.Start();
+        }
+
+        static void Dbg(string m)
+        {
+            try
+            {
+                string p = Environment.GetEnvironmentVariable("NOTEDOCK_DEBUG");
+                if (string.IsNullOrEmpty(p)) return;
+                File.AppendAllText(p, DateTime.Now.ToString("HH:mm:ss.fff") + " " + m + Environment.NewLine);
+            }
+            catch { }
+        }
+
+        static bool Same(string a, string b)
+        {
+            return string.Equals(a, b, StringComparison.OrdinalIgnoreCase);
+        }
+
+        void SaveCurrent(bool flash)
+        {
+            if (current == null) return;
+            try
+            {
+                // Content only. The file name is owned by the title field (CommitTitle),
+                // so a save never renames anything.
+                File.WriteAllText(current.Path, current.Text, new UTF8Encoding(false));
+                lastSave = DateTime.UtcNow;
+                current.Touched = DateTime.Now;
+                if (flash) FlashSaved();
+            }
+            catch (Exception ex) { Dbg("save failed: " + ex.Message); }
+        }
+
+        void NewNote()
+        {
+            SaveCurrent(false);
+            string dir = cfg.ResolvedNotesDir();
+            string p = Path.Combine(dir, "Untitled.txt");
+            int k = 2;
+            while (File.Exists(p) && k < 500) { p = Path.Combine(dir, "Untitled " + k + ".txt"); k++; }
+            try { File.WriteAllText(p, "", new UTF8Encoding(false)); }
+            catch { return; }
+
+            var n = new Note();
+            n.Path = p;
+            notes.Add(n);
+            BuildDock();
+            SelectNote(n, true);
+            if (!expanded) Expand(true);
+        }
+
+        void DeleteNote(Note n)
+        {
+            if (n == null || n.IsScratch) return;
+            try
+            {
+                string trash = Path.Combine(Path.GetDirectoryName(n.Path), "_trash");
+                Directory.CreateDirectory(trash);
+                string dest = Path.Combine(trash,
+                    DateTime.Now.ToString("yyyyMMdd-HHmmss", CultureInfo.InvariantCulture) + " " + Path.GetFileName(n.Path));
+                if (File.Exists(dest))
+                    dest = Path.Combine(trash, Guid.NewGuid().ToString("N").Substring(0, 6) + " " + Path.GetFileName(n.Path));
+                File.Move(n.Path, dest);
+            }
+            catch { }
+
+            int idx = notes.IndexOf(n);
+            notes.Remove(n);
+            if (ReferenceEquals(current, n)) current = null;
+            BuildDock();
+            if (notes.Count == 0) SelectNote(null, false);
+            else SelectNote(notes[Math.Max(0, Math.Min(idx, notes.Count - 1))], false);
+        }
+
+        void FlashSaved()
+        {
+            savedFlash.BeginAnimation(OpacityProperty, null);
+            var a = new DoubleAnimation(1, 0, new Duration(TimeSpan.FromMilliseconds(1500)));
+            savedFlash.BeginAnimation(OpacityProperty, a);
+        }
+
+        // ----------------------------------------------------------------- dock
+
+        string OrderPath()
+        {
+            // No .txt extension, so it never shows up as a note.
+            return Path.Combine(cfg.ResolvedNotesDir(), ".notedock-order");
+        }
+
+        void LoadOrder()
+        {
+            manualOrder = null;
+            try
+            {
+                if (!File.Exists(OrderPath())) return;
+                var l = new List<string>(File.ReadAllLines(OrderPath()));
+                l.RemoveAll(delegate(string s) { return string.IsNullOrEmpty(s.Trim()); });
+                if (l.Count > 0) manualOrder = l;
+            }
+            catch { }
+        }
+
+        void PersistOrder()
+        {
+            try
+            {
+                var names = new List<string>();
+                foreach (Border t in tiles)
+                {
+                    Note n = t.Tag as Note;
+                    if (n != null) names.Add(Path.GetFileName(n.Path));
+                }
+                foreach (Note n in DisplayOrder())
+                {
+                    string f = Path.GetFileName(n.Path);
+                    if (!names.Contains(f)) names.Add(f);
+                }
+                manualOrder = names;
+                File.WriteAllLines(OrderPath(), names.ToArray(), new UTF8Encoding(false));
+            }
+            catch { }
+        }
+
+        // Unlisted notes (brand new ones) sort to the front, so a new note is always to hand.
+        int OrderIndex(Note n)
+        {
+            if (manualOrder == null) return -1;
+            int i = manualOrder.IndexOf(Path.GetFileName(n.Path));
+            return i < 0 ? -1 : i;
+        }
+
+        // Scratch is always first. After that: the user's drag order if they have set one,
+        // otherwise most-recently-edited first. Recomputed only on create / delete / switch,
+        // never while you type, so tiles never shuffle out from under the cursor.
+        List<Note> DisplayOrder()
+        {
+            var list = new List<Note>(notes);
+            list.Sort(delegate(Note a, Note b)
+            {
+                if (a.IsScratch != b.IsScratch) return a.IsScratch ? -1 : 1;
+                int ia = OrderIndex(a), ib = OrderIndex(b);
+                if (ia != ib) return ia.CompareTo(ib);
+                int c = b.Touched.CompareTo(a.Touched);
+                return c != 0 ? c : string.Compare(a.Path, b.Path, StringComparison.OrdinalIgnoreCase);
+            });
+            return list;
+        }
+
+        int LastNoteTileIndex()
+        {
+            int last = -1;
+            for (int i = 0; i < tiles.Count; i++)
+            {
+                Note n = tiles[i].Tag as Note;
+                if (n != null && !n.IsScratch) last = i;
+            }
+            return last;
+        }
+
+        int FirstNoteTileIndex()
+        {
+            for (int i = 0; i < tiles.Count; i++)
+            {
+                Note n = tiles[i].Tag as Note;
+                if (n != null && !n.IsScratch) return i;
+            }
+            return -1;
+        }
+
+        // Shuffle the dragged tile into whichever slot the cursor is over.
+        void ReorderToCursor(double cursorX)
+        {
+            int n = tiles.Count;
+            double w = dockCanvas.ActualWidth;
+            if (n == 0 || w <= 1 || dragIndex < 0) return;
+
+            double basis = TileBasis(n, w);
+            double total = n * basis + TileGap * (n - 1);
+            double start = (w - total) / 2;
+            if (start < DockInset) start = DockInset;
+
+            int lo = FirstNoteTileIndex(), hi = LastNoteTileIndex();
+            if (lo < 0 || dragIndex < lo || dragIndex > hi) return;
+
+            int slot = (int)Math.Floor((cursorX - start) / (basis + TileGap));
+            if (slot < lo) slot = lo;
+            if (slot > hi) slot = hi;
+            if (slot == dragIndex) return;
+
+            Border b = tiles[dragIndex];
+            double s = scale[dragIndex], t = target[dragIndex];
+            tiles.RemoveAt(dragIndex); scale.RemoveAt(dragIndex); target.RemoveAt(dragIndex);
+            tiles.Insert(slot, b); scale.Insert(slot, s); target.Insert(slot, t);
+            dragIndex = slot;
+        }
+
+        int MaxTiles(double w)
+        {
+            double avail = w - 2 * DockInset;
+            int n = (int)Math.Floor((avail + TileGap) / (MinBasis + TileGap));
+            return n < 3 ? 3 : n;
+        }
+
+        void BuildDock()
+        {
+            dockCanvas.Children.Clear();
+            tiles.Clear(); scale.Clear(); target.Clear();
+
+            List<Note> order = DisplayOrder();
+            double w = dockCanvas.ActualWidth > 1 ? dockCanvas.ActualWidth : PanelW - HandleW;
+            int slots = MaxTiles(w) - 1;              // last slot always belongs to "+"
+            if (slots < 2) slots = 2;
+
+            bool overflow = order.Count > slots;
+            int take = overflow ? slots - 1 : order.Count;   // and one for the "more" tile
+
+            var shown = new List<Note>();
+            for (int i = 0; i < take && i < order.Count; i++) shown.Add(order[i]);
+
+            // Whatever you are editing is always on the dock, even if it sorted out of view.
+            if (current != null && shown.Count > 0 && !shown.Contains(current))
+                shown[shown.Count - 1] = current;
+
+            foreach (Note n in shown) AddTile(MakeTile(n));
+
+            if (overflow)
+            {
+                var rest = new List<Note>();
+                foreach (Note n in order) if (!shown.Contains(n)) rest.Add(n);
+                AddTile(MakeMoreTile(rest));
+            }
+
+            AddTile(MakeAddTile());
+            ApplyTileLayout();
+            RefreshSelection();
+        }
+
+        // Overflow: the notes that did not fit live behind one tile, as a plain menu.
+        Border MakeMoreTile(List<Note> rest)
+        {
+            var b = new Border();
+            b.Tag = null;
+            b.Cursor = Cursors.Hand;
+            b.Background = AddBg;
+            b.BorderBrush = AddBd;
+            b.BorderThickness = new Thickness(1);
+
+            var t = new TextBlock();
+            t.Text = ((char)0xE712).ToString();   // MDL2 "More"
+            t.FontFamily = IconFont;
+            t.Foreground = Ink60;
+            t.HorizontalAlignment = HorizontalAlignment.Center;
+            t.VerticalAlignment = VerticalAlignment.Center;
+            b.Child = t;
+
+            var cm = new ContextMenu();
+            foreach (Note n in rest)
+            {
+                Note note = n;
+                var mi = new MenuItem();
+                mi.Header = note.Title();
+                mi.Click += delegate { SelectNote(note, true); BuildDock(); };
+                cm.Items.Add(mi);
+            }
+            cm.Opened += delegate { menuOpen = true; };
+            cm.Closed += delegate { menuOpen = false; };
+            b.ContextMenu = cm;
+
+            b.MouseEnter += delegate { SetHoverLabel(rest.Count + " more"); };
+            b.MouseLeftButtonUp += delegate
+            {
+                cm.PlacementTarget = b;
+                cm.Placement = System.Windows.Controls.Primitives.PlacementMode.Top;
+                cm.IsOpen = true;
+            };
+            return b;
+        }
+
+        void AddTile(Border b)
+        {
+            tiles.Add(b);
+            scale.Add(1.0);
+            target.Add(1.0);
+            dockCanvas.Children.Add(b);
+        }
+
+        Border MakeTile(Note n)
+        {
+            var b = new Border();
+            b.Tag = n;
+            b.Cursor = Cursors.Hand;
+            b.BorderThickness = new Thickness(1);
+            b.BorderBrush = Brushes.Transparent;
+            b.SnapsToDevicePixels = true;
+
+            var t = new TextBlock();
+            t.HorizontalAlignment = HorizontalAlignment.Center;
+            t.VerticalAlignment = VerticalAlignment.Center;
+            t.FontWeight = FontWeights.SemiBold;
+            t.Foreground = Frz("#FFFFFFFF");
+            b.Child = t;
+
+            PaintTile(b, n);
+
+            b.MouseEnter += delegate { SetHoverLabel(n.Title()); };
+            b.MouseLeftButtonDown += delegate(object s, MouseButtonEventArgs e)
+            {
+                if (n.IsScratch) return;              // Scratch stays put at slot one
+                dragIndex = tiles.IndexOf(b);
+                dragOriginX = e.GetPosition(dockCanvas).X;
+                dragGrabDx = dragOriginX - Canvas.GetLeft(b);
+                dragging = false;
+                b.CaptureMouse();
+            };
+            // Drag tracking lives on the tile, not the canvas: the tile holds mouse
+            // capture, so it is the one guaranteed to see every move.
+            b.MouseMove += delegate(object s, MouseEventArgs e)
+            {
+                if (dragIndex < 0 || e.LeftButton != MouseButtonState.Pressed) return;
+                double x = e.GetPosition(dockCanvas).X;
+                if (!dragging && Math.Abs(x - dragOriginX) > 4)
+                {
+                    dragging = true;
+                    magHot = false;
+                    Magnify(-9999);
+                }
+                if (dragging)
+                {
+                    dragX = x - dragGrabDx;
+                    ReorderToCursor(x);
+                    ApplyTileLayout();
+                }
+            };
+            b.MouseLeftButtonUp += delegate
+            {
+                b.ReleaseMouseCapture();
+                bool wasDrag = dragging;
+                dragging = false;
+                dragIndex = -1;
+                if (wasDrag) { PersistOrder(); BuildDock(); }
+                else SelectNote(n, true);             // a plain click still just selects
+            };
+
+            var cm = new ContextMenu();
+            var del = new MenuItem();
+            del.Header = "Delete note";
+            del.IsEnabled = !n.IsScratch;
+            del.Click += delegate { DeleteNote(n); };
+            cm.Items.Add(del);
+            var rev = new MenuItem();
+            rev.Header = "Show file in Explorer";
+            rev.Click += delegate
+            {
+                try { System.Diagnostics.Process.Start("explorer.exe", "/select,\"" + n.Path + "\""); }
+                catch { }
+            };
+            cm.Items.Add(rev);
+            cm.Opened += delegate { menuOpen = true; };
+            cm.Closed += delegate { menuOpen = false; };
+            b.ContextMenu = cm;
+            return b;
+        }
+
+        void PaintTile(Border b, Note n)
+        {
+            var t = b.Child as TextBlock;
+            if (t == null) return;
+            string title = n.Title();
+            if (n.IsScratch)
+            {
+                t.Text = "";
+                t.FontFamily = IconFont;
+            }
+            else
+            {
+                t.Text = title.Substring(0, 1).ToUpperInvariant();
+                t.FontFamily = UiFont;
+            }
+            bool sel = ReferenceEquals(n, current);
+            b.Background  = sel ? SelBg  : TileBg;
+            b.BorderBrush = sel ? SelRim : TileRim;
+            t.Foreground  = sel ? SelInk : TileInk;
+        }
+
+        Border MakeAddTile()
+        {
+            var b = new Border();
+            b.Tag = null;
+            b.Cursor = Cursors.Hand;
+            b.Background = AddBg;
+            b.BorderBrush = AddBd;
+            b.BorderThickness = new Thickness(1.2);
+            var t = new TextBlock();
+            t.Text = "";
+            t.FontFamily = IconFont;
+            t.Foreground = Ink60;
+            t.HorizontalAlignment = HorizontalAlignment.Center;
+            t.VerticalAlignment = VerticalAlignment.Center;
+            b.Child = t;
+            b.MouseEnter += delegate { SetHoverLabel("New note  (Ctrl+N)"); };
+            b.MouseLeftButtonUp += delegate { NewNote(); };
+            return b;
+        }
+
+        // Size tiles so that the row still fits inside the capsule *while magnified*.
+        // A Gaussian bulge of peak MaxMag and spacing ~basis adds ~basis*MaxMag*2.74 total.
+        double TileBasis(int n, double w)
+        {
+            if (n < 1) return TileBase;
+            double avail = w - 2 * DockInset;
+            double basis = (avail - TileGap * (n - 1)) / (n + MaxMag * 2.74);
+            if (basis > TileBase) basis = TileBase;
+            if (basis < MinBasis) basis = MinBasis;
+            return basis;
+        }
+
+        void Magnify(double cursorX)
+        {
+            int n = tiles.Count;
+            double w = dockCanvas.ActualWidth;
+            if (n == 0 || w <= 1) return;
+            double basis = TileBasis(n, w);
+            double totalBase = n * basis + TileGap * (n - 1);
+            double start = (w - totalBase) / 2;
+            double sigma = basis * 1.35;   // falloff scales with tile size, so it always feels the same
+            for (int i = 0; i < n; i++)
+            {
+                double center = start + i * (basis + TileGap) + basis / 2;
+                double d = cursorX - center;
+                target[i] = magHot ? 1 + MaxMag * Math.Exp(-(d * d) / (2 * sigma * sigma)) : 1;
+            }
+            if (!magTimer.IsEnabled) magTimer.Start();
+        }
+
+        void StepMagnify()
+        {
+            bool moving = false;
+            for (int i = 0; i < tiles.Count && i < scale.Count; i++)
+            {
+                double d = target[i] - scale[i];
+                if (Math.Abs(d) > 0.004) { scale[i] += d * 0.32; moving = true; }
+                else scale[i] = target[i];
+            }
+            ApplyTileLayout();
+            if (!moving) magTimer.Stop();
+        }
+
+        void ApplyTileLayout()
+        {
+            int n = tiles.Count;
+            double w = dockCanvas.ActualWidth;
+            if (n == 0 || w <= 1) return;
+            double basis = TileBasis(n, w);
+
+            double total = TileGap * (n - 1);
+            for (int i = 0; i < n; i++) total += basis * scale[i];
+
+            // The capsule hugs the row: fewer notes, narrower dock. It tracks the magnified
+            // width too, so it breathes with the tiles the way the macOS dock does.
+            if (dockGlass != null)
+            {
+                double capsule = total + 2 * DockPadIn;
+                double cap = w - 2 * DockMargin;
+                if (capsule > cap) capsule = cap;
+                if (dockGlass.Width != capsule) dockGlass.Width = capsule;
+            }
+
+            double x = (w - total) / 2;
+            if (x < DockInset) x = DockInset;
+            double bottom = DockMargin + (DockGlassH - basis) / 2;   // centred in the capsule
+            for (int i = 0; i < n; i++)
+            {
+                double s = basis * scale[i];
+                Border t = tiles[i];
+                t.Width = s;
+                t.Height = s;
+                t.CornerRadius = new CornerRadius(s * 0.26);
+                var tb = t.Child as TextBlock;
+                if (tb != null) tb.FontSize = Math.Max(8, s * 0.40);
+                if (dragging && i == dragIndex)
+                {
+                    Canvas.SetLeft(t, dragX);          // the dragged tile follows the cursor
+                    Panel.SetZIndex(t, 10);            // and rides above its neighbours
+                }
+                else
+                {
+                    Canvas.SetLeft(t, x);
+                    Panel.SetZIndex(t, 0);
+                }
+                Canvas.SetBottom(t, bottom);
+                x += s + TileGap;                      // the gap stays reserved either way
+            }
+        }
+
+        void RefreshSelection()
+        {
+            foreach (Border t in tiles)
+            {
+                Note n = t.Tag as Note;
+                if (n != null) PaintTile(t, n);
+            }
+        }
+
+        void RefreshTileFace(Note n)
+        {
+            foreach (Border t in tiles)
+            {
+                if (!ReferenceEquals(t.Tag, n)) continue;
+                PaintTile(t, n);
+                return;
+            }
+        }
+
+        void SetHoverLabel(string s)
+        {
+            if (string.IsNullOrEmpty(s)) { hoverLabel.Opacity = 0; return; }
+            hoverLabel.Text = s;
+            hoverLabel.Opacity = 1;
+        }
+
+        // ------------------------------------------------------------- behaviour
+
+        void Expand(bool focus)
+        {
+            openTimer.Stop();
+            closeTimer.Stop();
+            bool wasClosed = !expanded;
+            expanded = true;
+            if (wasClosed)
+            {
+                Place();     // one SetWindowPos, no per-frame window moves
+                PlayIn();    // GPU-composited settle of the contents
+            }
+            outTicks = 0;
+            watchTimer.Start();
+            if (focus)
+            {
+                IntPtr fg = Native.GetForegroundWindow();
+                if (fg != hwnd) prevForeground = fg;
+                Activate();
+                editor.Focus();
+                Keyboard.Focus(editor);
+            }
+        }
+
+        void Collapse()
+        {
+            openTimer.Stop();
+            closeTimer.Stop();
+            watchTimer.Stop();
+            if (!expanded) return;
+            expanded = false;
+            magHot = false;
+            Magnify(-9999);
+            SetHoverLabel(null);
+            HideSlash();
+            CommitTitle();
+            SaveCurrent(false);
+            StopAnim();
+            Place();   // closing is instant: nothing is faster than one frame
+            if (IsActive && prevForeground != IntPtr.Zero)
+            {
+                try { Native.SetForegroundWindow(prevForeground); } catch { }
+                prevForeground = IntPtr.Zero;
+            }
+        }
+
+        void MaybeCollapse()
+        {
+            if (!expanded || cfg.Pinned || menuOpen) return;
+            if (CursorInside()) return;
+            if (IsActive && IsKeyboardFocusWithin) return;
+            Collapse();
+        }
+
+        // WPF's MouseLeave is unreliable here: the window resizes out from under the
+        // cursor when it opens, so the enter/leave pair can be lost. Poll the real cursor
+        // instead - but only while the panel is open, so an idle NoteDock stays asleep.
+        void WatchTick()
+        {
+            if (!expanded) { watchTimer.Stop(); return; }
+            if (cfg.Pinned || menuOpen || CursorInside() || (IsActive && IsKeyboardFocusWithin))
+            {
+                outTicks = 0;
+                return;
+            }
+            if (++outTicks >= 2) Collapse();
+        }
+
+        bool CursorInside()
+        {
+            if (hwnd == IntPtr.Zero) return false;
+            Native.POINT p;
+            Native.RECT r;
+            if (!Native.GetCursorPos(out p) || !Native.GetWindowRect(hwnd, out r)) return true;
+            return p.X >= r.Left && p.X < r.Right && p.Y >= r.Top && p.Y < r.Bottom;
+        }
+
+        void Toggle(bool focus)
+        {
+            if (expanded && IsActive) Collapse();
+            else Expand(focus);
+        }
+
+        void TogglePin()
+        {
+            cfg.Pinned = !cfg.Pinned;
+            cfg.Save();
+            UpdatePinVisual();
+            if (!cfg.Pinned) closeTimer.Start();
+        }
+
+        void UpdatePinVisual()
+        {
+            if (pinBtn == null) return;
+            var t = pinBtn.Child as TextBlock;
+            if (t == null) return;
+            t.Foreground = cfg.Pinned ? Accent : Ink60;
+            pinBtn.Background = cfg.Pinned ? Hover : Brushes.Transparent;
+            pinBtn.ToolTip = cfg.Pinned ? "Unpin (auto-hide again)" : "Keep open (pin)";
+        }
+
+        double LeftFor(bool exp)
+        {
+            Rect wa = SystemParameters.WorkArea;
+            // Flush with the screen edge when open: throwing the mouse at the edge to open
+            // must leave the cursor inside the panel, or it would instantly re-close.
+            if (cfg.Side == "right")
+                return exp ? (wa.Right - PanelW) : (wa.Right - HandleW);
+            return exp ? wa.Left : (wa.Left - PanelW + HandleW);
+        }
+
+        double FullHeight()
+        {
+            Rect wa = SystemParameters.WorkArea;
+            double h = wa.Height * cfg.HeightRatio;
+            if (h < 380) h = 380;
+            if (h > wa.Height - 16) h = wa.Height - 16;
+            return h;
+        }
+
+        // Open = tall panel. Closed = a short tab at the edge, with the whole panel
+        // collapsed out of the layout tree so an idle NoteDock measures nothing.
+        void SetShape(bool open)
+        {
+            Rect wa = SystemParameters.WorkArea;
+            double h = open ? FullHeight() : Math.Min(cfg.TabHeight, wa.Height - 16);
+            Width = PanelW;
+            Height = h;
+            Top = wa.Top + (wa.Height - h) / 2;
+            if (content != null) content.Visibility = open ? Visibility.Visible : Visibility.Collapsed;
+        }
+
+        void Reposition() { Place(); }
+
+        // Size and position the window in one shot. Window.Left/Top/Width/Height are
+        // never animated: WPF drives such an animation off the UI thread's dispatcher and
+        // burns the whole timeline in a frame or two, which reads as a stutter then a pop.
+        void Place()
+        {
+            SetShape(expanded);
+            Left = LeftFor(expanded);
+        }
+
+        // The only animated things are a RenderTransform and an Opacity on a child
+        // element, both composited on the render thread - they cannot stutter the window.
+        void PlayIn()
+        {
+            StopAnim();
+            if (cfg.AnimMs <= 0) return;
+            double dx = (cfg.Side == "right") ? 26 : -26;
+            var ease = new QuarticEase();
+            ease.EasingMode = EasingMode.EaseOut;
+
+            var ax = new DoubleAnimation(dx, 0, new Duration(TimeSpan.FromMilliseconds(cfg.AnimMs)));
+            ax.EasingFunction = ease;
+            slide.BeginAnimation(TranslateTransform.XProperty, ax);
+
+            var ao = new DoubleAnimation(0, 1, new Duration(TimeSpan.FromMilliseconds(cfg.AnimMs * 0.75)));
+            content.BeginAnimation(OpacityProperty, ao);
+        }
+
+        void StopAnim()
+        {
+            if (slide != null)
+            {
+                slide.BeginAnimation(TranslateTransform.XProperty, null);
+                slide.X = 0;
+            }
+            if (content != null)
+            {
+                content.BeginAnimation(OpacityProperty, null);
+                content.Opacity = 1;
+            }
+        }
+
+        void OnKey(object sender, KeyEventArgs e)
+        {
+            bool ctrl  = (Keyboard.Modifiers & ModifierKeys.Control) == ModifierKeys.Control;
+            bool alt   = (Keyboard.Modifiers & ModifierKeys.Alt) == ModifierKeys.Alt;
+            bool shift = (Keyboard.Modifiers & ModifierKeys.Shift) == ModifierKeys.Shift;
+            if (e.Key == Key.Escape) { Collapse(); e.Handled = true; return; }
+            if (e.Key == Key.F2 && !ctrl && !alt) { FocusTitle(); e.Handled = true; return; }
+            // Ctrl+Alt must fall through: it is our global hotkey, and on many keyboard
+            // layouts AltGr reports as Ctrl+Alt while typing @, €, etc.
+            if (!ctrl || alt) return;
+
+            switch (e.Key)
+            {
+                case Key.N: NewNote(); e.Handled = true; break;
+                case Key.S: saveTimer.Stop(); CommitTitle(); SaveCurrent(true); e.Handled = true; break;
+                case Key.W: Collapse(); e.Handled = true; break;
+                case Key.D: if (current != null) DeleteNote(current); e.Handled = true; break;
+                case Key.P: TogglePin(); e.Handled = true; break;
+                case Key.R: FocusTitle(); e.Handled = true; break;
+
+                case Key.Tab:   Cycle(shift ? -1 : 1); e.Handled = true; break;
+                case Key.Next:  Cycle(1);  e.Handled = true; break;   // Ctrl+PageDown
+                case Key.Prior: Cycle(-1); e.Handled = true; break;   // Ctrl+PageUp
+
+                case Key.Left:  if (shift) { MoveCurrent(-1); e.Handled = true; } break;
+                case Key.Right: if (shift) { MoveCurrent(1);  e.Handled = true; } break;
+
+                default:
+                    if (e.Key >= Key.D1 && e.Key <= Key.D9)
+                    {
+                        List<Note> order = DisplayOrder();
+                        int i = e.Key - Key.D1;
+                        if (i < order.Count) { SelectNote(order[i], true); e.Handled = true; }
+                    }
+                    break;
+            }
+        }
+
+        // ---- slash commands --------------------------------------------------
+        // name, label, snippet ("@date"/"@time" are resolved when inserted)
+        // name, label, snippet, icon  ("#" prefix on the icon means plain text, not a glyph)
+        static readonly string[][] SlashCmds = new string[][]
+        {
+            new string[] { "todo",    "To-do",        "@todo",    ((char)0xE739).ToString() },
+            new string[] { "bullet",  "Bullet",       "@bullet",  ((char)0xE8FD).ToString() },
+            new string[] { "h1",      "Heading 1",    "# ",       "#H1" },
+            new string[] { "h2",      "Heading 2",    "## ",      "#H2" },
+            new string[] { "h3",      "Heading 3",    "### ",     "#H3" },
+            new string[] { "divider", "Divider",      "@divider", ((char)0xE738).ToString() },
+            new string[] { "date",    "Today's date", "@date",    ((char)0xE787).ToString() },
+            new string[] { "time",    "Current time", "@time",    ((char)0xE823).ToString() },
+        };
+
+        // Open the menu when the caret sits just after a "/" that begins a word.
+        void UpdateSlash()
+        {
+            if (current == null || editor == null || slashPopup == null) return;
+            TextPointer cp = editor.CaretPosition;
+            Paragraph p = (cp == null) ? null : cp.Paragraph;
+            if (p == null) { HideSlash(); return; }
+
+            string t = ParaText(p);
+            int caret = new TextRange(p.ContentStart, cp).Text.Length;
+            if (caret < 0 || caret > t.Length) { HideSlash(); return; }
+
+            int slash = -1;
+            for (int i = caret - 1; i >= 0; i--)
+            {
+                char c = t[i];
+                if (c == '/') { slash = i; break; }
+                if (!char.IsLetterOrDigit(c)) break;
+            }
+            if (slash < 0) { HideSlash(); return; }
+            if (slash > 0 && !char.IsWhiteSpace(t[slash - 1])) { HideSlash(); return; }
+
+            slashStart = slash;
+            FilterSlash(t.Substring(slash + 1, caret - slash - 1).ToLowerInvariant());
+        }
+
+        void FilterSlash(string q)
+        {
+            slashVisible.Clear();
+            for (int i = 0; i < SlashCmds.Length; i++)
+                if (SlashCmds[i][0].StartsWith(q)) slashVisible.Add(i);
+            if (slashVisible.Count == 0) { HideSlash(); return; }
+            if (slashSel >= slashVisible.Count) slashSel = 0;
+
+            slashList.Children.Clear();
+            for (int k = 0; k < slashVisible.Count; k++)
+            {
+                int ci = slashVisible[k], me = k;
+
+                // Raycast-style row: icon tile, label, then a muted command badge.
+                var row = new Border();
+                row.CornerRadius = new CornerRadius(7);
+                row.Padding = new Thickness(7, 5, 7, 5);
+                row.Cursor = Cursors.Hand;
+
+                var g = new Grid();
+                var gc0 = new ColumnDefinition(); gc0.Width = GridLength.Auto;
+                var gc1 = new ColumnDefinition(); gc1.Width = new GridLength(1, GridUnitType.Star);
+                var gc2 = new ColumnDefinition(); gc2.Width = GridLength.Auto;
+                g.ColumnDefinitions.Add(gc0);
+                g.ColumnDefinitions.Add(gc1);
+                g.ColumnDefinitions.Add(gc2);
+
+                var tile = new Border();
+                tile.Width = 22; tile.Height = 22;
+                tile.CornerRadius = new CornerRadius(6);
+                tile.Background = AddBg;
+                tile.BorderBrush = AddBd;
+                tile.BorderThickness = new Thickness(1);
+                tile.VerticalAlignment = VerticalAlignment.Center;
+                string icon = SlashCmds[ci][3];
+                var ic = new TextBlock();
+                ic.HorizontalAlignment = HorizontalAlignment.Center;
+                ic.VerticalAlignment = VerticalAlignment.Center;
+                ic.Foreground = Ink60;
+                if (icon.StartsWith("#"))
+                {
+                    ic.Text = icon.Substring(1);
+                    ic.FontFamily = UiFont;
+                    ic.FontSize = 9.5;
+                    ic.FontWeight = FontWeights.SemiBold;
+                }
+                else
+                {
+                    ic.Text = icon;
+                    ic.FontFamily = IconFont;
+                    ic.FontSize = 11;
+                }
+                tile.Child = ic;
+                Grid.SetColumn(tile, 0);
+                g.Children.Add(tile);
+
+                var lbl = new TextBlock();
+                lbl.Text = SlashCmds[ci][1];
+                lbl.FontFamily = UiFont;
+                lbl.FontSize = 12.5;
+                lbl.Foreground = Ink;
+                lbl.VerticalAlignment = VerticalAlignment.Center;
+                lbl.Margin = new Thickness(10, 0, 10, 0);
+                Grid.SetColumn(lbl, 1);
+                g.Children.Add(lbl);
+
+                var badge = new Border();
+                badge.CornerRadius = new CornerRadius(4);
+                badge.Background = AddBg;
+                badge.Padding = new Thickness(5, 1, 5, 2);
+                badge.VerticalAlignment = VerticalAlignment.Center;
+                var bt = new TextBlock();
+                bt.Text = "/" + SlashCmds[ci][0];
+                bt.FontFamily = UiFont;
+                bt.FontSize = 10.5;
+                bt.Foreground = Ink40;
+                badge.Child = bt;
+                Grid.SetColumn(badge, 2);
+                g.Children.Add(badge);
+
+                row.Child = g;
+                row.MouseEnter += delegate { slashSel = me; PaintSlash(); };
+                row.MouseLeftButtonUp += delegate { ApplySlash(me); };
+                slashList.Children.Add(row);
+            }
+            PaintSlash();
+            PositionSlash();
+            slashPopup.IsOpen = true;
+        }
+
+        void PaintSlash()
+        {
+            for (int k = 0; k < slashList.Children.Count; k++)
+            {
+                var b = slashList.Children[k] as Border;
+                if (b == null) continue;
+                b.Background = (k == slashSel)
+                    ? (DarkChrome ? Frz("#24FFFFFF") : Frz("#17000000"))
+                    : Brushes.Transparent;
+            }
+        }
+
+        void MoveSlash(int d)
+        {
+            if (slashVisible.Count == 0) return;
+            slashSel = ((slashSel + d) % slashVisible.Count + slashVisible.Count) % slashVisible.Count;
+            PaintSlash();
+        }
+
+        void PositionSlash()
+        {
+            try
+            {
+                Rect r = editor.CaretPosition.GetCharacterRect(LogicalDirection.Forward);
+                slashPopup.HorizontalOffset = r.Left;
+                slashPopup.VerticalOffset = r.Bottom + 4;
+            }
+            catch { }
+        }
+
+        void HideSlash()
+        {
+            slashStart = -1;
+            slashSel = 0;
+            slashVisible.Clear();
+            if (slashPopup != null) slashPopup.IsOpen = false;
+        }
+
+        void ApplySlash(int k)
+        {
+            if (k < 0 || k >= slashVisible.Count) { HideSlash(); return; }
+            string snip = SlashCmds[slashVisible[k]][2];
+            if (snip == "@date") snip = DateTime.Now.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
+            else if (snip == "@time") snip = DateTime.Now.ToString("HH:mm", CultureInfo.InvariantCulture);
+            else if (snip == "@todo") snip = BoxOpen;
+            else if (snip == "@bullet") snip = BulletMark;
+            else if (snip == "@divider") snip = DividerStr;
+
+            TextPointer cp = editor.CaretPosition;
+            Paragraph p = (cp == null) ? null : cp.Paragraph;
+            if (p == null || slashStart < 0) { HideSlash(); return; }
+            string t = ParaText(p);
+            int caret = new TextRange(p.ContentStart, cp).Text.Length;
+            if (slashStart > t.Length || caret > t.Length || caret < slashStart) { HideSlash(); return; }
+
+            string nt = t.Substring(0, slashStart) + snip + t.Substring(caret);
+            ReplaceParagraph(p, ParaTag(p), nt, slashStart + snip.Length);
+            AutoFormat(p);        // "# " from /h1 becomes a real heading straight away
+            HideSlash();
+            if (current != null) { current.Text = EditorText(); QueueSave(); }
+        }
+
+        void FocusTitle()
+        {
+            if (current == null || current.IsScratch) return;
+            if (!expanded) Expand(true);
+            titleBox.Focus();
+            Keyboard.Focus(titleBox);
+            titleBox.SelectAll();
+        }
+
+        // Step through notes in the order they appear on the dock, not load order.
+        void Cycle(int delta)
+        {
+            List<Note> order = DisplayOrder();
+            if (order.Count < 2) return;
+            int i = order.IndexOf(current);
+            if (i < 0) i = 0;
+            int j = ((i + delta) % order.Count + order.Count) % order.Count;
+            SelectNote(order[j], true);
+        }
+
+        // Keyboard equivalent of dragging a tile along the dock.
+        void MoveCurrent(int delta)
+        {
+            if (current == null || current.IsScratch) return;
+            List<Note> order = DisplayOrder();
+            int i = order.IndexOf(current);
+            int j = i + delta;
+            if (i < 0 || j < 1 || j >= order.Count) return;   // slot 0 belongs to Scratch
+            order.RemoveAt(i);
+            order.Insert(j, current);
+
+            var names = new List<string>();
+            foreach (Note n in order) names.Add(Path.GetFileName(n.Path));
+            manualOrder = names;
+            try { File.WriteAllLines(OrderPath(), names.ToArray(), new UTF8Encoding(false)); }
+            catch { }
+            BuildDock();
+        }
+
+        // ----------------------------------------------------------------- tray
+
+        void SetupTray()
+        {
+            tray = new WF.NotifyIcon();
+            tray.Icon = MakeIcon();
+            tray.Text = "NoteDock  -  Ctrl+Alt+N";
+            tray.Visible = true;
+            tray.MouseClick += delegate(object s, WF.MouseEventArgs e)
+            {
+                if (e.Button == WF.MouseButtons.Left) Dispatcher.BeginInvoke((Action)delegate { Expand(true); });
+            };
+            BuildTrayMenu();
+        }
+
+        void BuildTrayMenu()
+        {
+            var menu = new WF.ContextMenuStrip();
+            menu.ShowImageMargin = false;
+            if (DarkChrome)
+            {
+                menu.BackColor = D.Color.FromArgb(38, 38, 40);
+                menu.ForeColor = D.Color.FromArgb(240, 240, 242);
+                menu.Renderer = new WF.ToolStripProfessionalRenderer(new DarkColors());
+            }
+
+            // Everything else now lives behind the gear icon in the panel itself.
+            menu.Items.Add(Item("Open notes   Ctrl+Alt+N", delegate { Expand(true); }));
+            menu.Items.Add(Item("Settings", delegate
+            {
+                Expand(true);
+                if (!settingsOpen) ToggleSettings();
+            }));
+            menu.Items.Add(new WF.ToolStripSeparator());
+            menu.Items.Add(Item("Exit", delegate { ExitApp(); }));
+
+            var old = tray.ContextMenuStrip;
+            tray.ContextMenuStrip = menu;
+            if (old != null) old.Dispose();
+        }
+
+        void SetTheme(string theme)
+        {
+            if (cfg.Theme == theme) return;
+            SaveCurrent(false);
+            cfg.Theme = theme;
+            cfg.Save();
+            ApplyTheme();
+            glassOn = Native.ApplyGlass(hwnd, DarkChrome);
+            Note keep = current;
+            current = null;
+            BuildUi();
+            BuildDock();
+            SelectNote(keep != null ? keep : (notes.Count > 0 ? notes[0] : null), false);
+            if (settingsOpen && settingsSheet != null) settingsSheet.Visibility = Visibility.Visible;
+            SetShape(expanded);
+            BuildTrayMenu();
+        }
+
+        static void ShowShortcuts()
+        {
+            string s =
+                "GLOBAL\r\n" +
+                "  Ctrl+Alt+N             Open / close NoteDock\r\n" +
+                "  Ctrl+Alt+Shift+N       New note from anywhere\r\n" +
+                "\r\nIN THE PANEL\r\n" +
+                "  Esc  /  Ctrl+W         Close\r\n" +
+                "  Ctrl+N                 New note\r\n" +
+                "  Ctrl+D                 Delete note (recoverable in _trash)\r\n" +
+                "  F2  /  Ctrl+R          Rename - jumps to the title field\r\n" +
+                "  Ctrl+S                 Save now\r\n" +
+                "  Ctrl+P                 Pin / unpin\r\n" +
+                "  Ctrl+Tab               Next note\r\n" +
+                "  Ctrl+Shift+Tab         Previous note\r\n" +
+                "  Ctrl+PageDown / PageUp Next / previous note\r\n" +
+                "  Ctrl+1 ... Ctrl+9      Jump to note by dock position\r\n" +
+                "  Ctrl+Shift+Left/Right  Move note along the dock\r\n" +
+                "  Enter (in title)       Commit rename, back to the note\r\n";
+            MessageBox.Show(s, "NoteDock keyboard shortcuts");
+        }
+
+        static WF.ToolStripMenuItem Item(string text, Action a)
+        {
+            var mi = new WF.ToolStripMenuItem(text);
+            if (a != null) mi.Click += delegate { a(); };
+            return mi;
+        }
+
+        class DarkColors : WF.ProfessionalColorTable
+        {
+            static readonly D.Color Bg = D.Color.FromArgb(38, 38, 40);
+            static readonly D.Color Hi = D.Color.FromArgb(64, 64, 68);
+            public override D.Color MenuItemSelected { get { return Hi; } }
+            public override D.Color MenuItemSelectedGradientBegin { get { return Hi; } }
+            public override D.Color MenuItemSelectedGradientEnd { get { return Hi; } }
+            public override D.Color MenuItemBorder { get { return Hi; } }
+            public override D.Color MenuBorder { get { return D.Color.FromArgb(70, 70, 74); } }
+            public override D.Color ToolStripDropDownBackground { get { return Bg; } }
+            public override D.Color ImageMarginGradientBegin { get { return Bg; } }
+            public override D.Color ImageMarginGradientMiddle { get { return Bg; } }
+            public override D.Color ImageMarginGradientEnd { get { return Bg; } }
+            public override D.Color SeparatorDark { get { return D.Color.FromArgb(64, 64, 68); } }
+            public override D.Color SeparatorLight { get { return Bg; } }
+            public override D.Color CheckBackground { get { return D.Color.FromArgb(10, 132, 255); } }
+            public override D.Color CheckSelectedBackground { get { return D.Color.FromArgb(10, 132, 255); } }
+        }
+
+        void SetSide(string side)
+        {
+            if (cfg.Side == side) return;
+            SaveCurrent(false);
+            cfg.Side = side;
+            cfg.Save();
+            Note keep = current;
+            current = null;
+            BuildUi();
+            BuildDock();
+            SelectNote(keep != null ? keep : (notes.Count > 0 ? notes[0] : null), false);
+            if (settingsOpen && settingsSheet != null) settingsSheet.Visibility = Visibility.Visible;
+            Reposition();
+        }
+
+        static string ExePath() { return System.Reflection.Assembly.GetExecutingAssembly().Location; }
+        const string RunKey = "Software\\Microsoft\\Windows\\CurrentVersion\\Run";
+
+        static bool IsStartupOn()
+        {
+            try
+            {
+                var k = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(RunKey, false);
+                if (k == null) return false;
+                object v = k.GetValue("NoteDock");
+                k.Close();
+                return v != null;
+            }
+            catch { return false; }
+        }
+
+        static void SetStartup(bool on)
+        {
+            try
+            {
+                var k = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(RunKey, true);
+                if (k == null) return;
+                if (on) k.SetValue("NoteDock", "\"" + ExePath() + "\"");
+                else k.DeleteValue("NoteDock", false);
+                k.Close();
+            }
+            catch { }
+        }
+
+        void ExitApp()
+        {
+            saveTimer.Stop();
+            CommitTitle();
+            SaveCurrent(false);
+            try { Native.UnregisterHotKey(hwnd, 1); Native.UnregisterHotKey(hwnd, 2); } catch { }
+            if (tray != null) { tray.Visible = false; tray.Dispose(); }
+            Application.Current.Shutdown();
+        }
+
+        IntPtr WndProc(IntPtr h, int msg, IntPtr wp, IntPtr lp, ref bool handled)
+        {
+            if (msg == 0x0312)   // WM_HOTKEY
+            {
+                if (wp.ToInt32() == 2) { Expand(true); NewNote(); }
+                else Toggle(true);
+                handled = true;
+            }
+            return IntPtr.Zero;
+        }
+
+        // -------------------------------------------------------------- helpers
+
+        static D.Icon MakeIcon()
+        {
+            var bmp = new D.Bitmap(32, 32);
+            using (var g = D.Graphics.FromImage(bmp))
+            {
+                g.SmoothingMode = D.Drawing2D.SmoothingMode.AntiAlias;
+                g.Clear(D.Color.Transparent);
+                // Mid-graphite page with white rules: legible on both light and dark taskbars.
+                using (var path = RoundRect(new D.RectangleF(6.5f, 4.5f, 19f, 23f), 5f))
+                using (var b = new D.SolidBrush(D.Color.FromArgb(255, 110, 115, 123)))
+                    g.FillPath(b, path);
+                using (var p = new D.Pen(D.Color.FromArgb(255, 255, 255, 255), 2.2f))
+                {
+                    g.DrawLine(p, 10.5f, 11.5f, 21.5f, 11.5f);
+                    g.DrawLine(p, 10.5f, 16.5f, 21.5f, 16.5f);
+                    g.DrawLine(p, 10.5f, 21.5f, 17.5f, 21.5f);
+                }
+            }
+            return D.Icon.FromHandle(bmp.GetHicon());
+        }
+
+        static D.Drawing2D.GraphicsPath RoundRect(D.RectangleF r, float rad)
+        {
+            var p = new D.Drawing2D.GraphicsPath();
+            float d = rad * 2;
+            p.AddArc(r.X, r.Y, d, d, 180, 90);
+            p.AddArc(r.Right - d, r.Y, d, d, 270, 90);
+            p.AddArc(r.Right - d, r.Bottom - d, d, d, 0, 90);
+            p.AddArc(r.X, r.Bottom - d, d, d, 90, 90);
+            p.CloseFigure();
+            return p;
+        }
+
+        const string ScrollBarXaml =
+@"<ResourceDictionary xmlns='http://schemas.microsoft.com/winfx/2006/xaml/presentation'
+                     xmlns:x='http://schemas.microsoft.com/winfx/2006/xaml'>
+  <Style TargetType='{x:Type ScrollBar}'>
+    <Setter Property='Width' Value='9'/>
+    <Setter Property='Background' Value='Transparent'/>
+    <Setter Property='Template'>
+      <Setter.Value>
+        <ControlTemplate TargetType='{x:Type ScrollBar}'>
+          <Grid Background='Transparent'>
+            <Track x:Name='PART_Track' IsDirectionReversed='True'>
+              <Track.Thumb>
+                <Thumb>
+                  <Thumb.Template>
+                    <ControlTemplate TargetType='{x:Type Thumb}'>
+                      <Border Width='5' CornerRadius='2.5' Background='THUMBCOLOR' HorizontalAlignment='Center'/>
+                    </ControlTemplate>
+                  </Thumb.Template>
+                </Thumb>
+              </Track.Thumb>
+              <Track.IncreaseRepeatButton>
+                <RepeatButton Command='ScrollBar.PageDownCommand' Opacity='0' Focusable='False'/>
+              </Track.IncreaseRepeatButton>
+              <Track.DecreaseRepeatButton>
+                <RepeatButton Command='ScrollBar.PageUpCommand' Opacity='0' Focusable='False'/>
+              </Track.DecreaseRepeatButton>
+            </Track>
+          </Grid>
+        </ControlTemplate>
+      </Setter.Value>
+    </Setter>
+  </Style>
+</ResourceDictionary>";
+    }
+
+    // ------------------------------------------------------------------ interop
+
+    static class Native
+    {
+        public const uint MOD_ALT = 0x0001, MOD_CONTROL = 0x0002, MOD_SHIFT = 0x0004;
+
+        [DllImport("user32.dll")] public static extern bool RegisterHotKey(IntPtr hWnd, int id, uint mods, uint vk);
+        [DllImport("user32.dll")] public static extern bool UnregisterHotKey(IntPtr hWnd, int id);
+        [StructLayout(LayoutKind.Sequential)] public struct POINT { public int X, Y; }
+        [StructLayout(LayoutKind.Sequential)] public struct RECT { public int Left, Top, Right, Bottom; }
+        [DllImport("user32.dll")] public static extern bool GetCursorPos(out POINT p);
+        [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h, out RECT r);
+        [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+        [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr hWnd);
+        [DllImport("user32.dll")] static extern int GetWindowLong(IntPtr hWnd, int nIndex);
+        [DllImport("user32.dll")] static extern int SetWindowLong(IntPtr hWnd, int nIndex, int dwNewLong);
+        [DllImport("dwmapi.dll")] static extern int DwmSetWindowAttribute(IntPtr hwnd, int attr, ref int value, int size);
+
+        const int GWL_EXSTYLE = -20;
+        const int WS_EX_TOOLWINDOW = 0x00000080;
+
+        public static void HideFromAltTab(IntPtr h)
+        {
+            try
+            {
+                int ex = GetWindowLong(h, GWL_EXSTYLE);
+                SetWindowLong(h, GWL_EXSTYLE, ex | WS_EX_TOOLWINDOW);
+            }
+            catch { }
+        }
+
+        // Windows 11: dark titlebar + rounded corners + acrylic backdrop.
+        // Returns true when the acrylic backdrop was accepted (Win11 22H2+).
+        public static bool ApplyGlass(IntPtr h, bool darkChrome)
+        {
+            try
+            {
+                int dark = darkChrome ? 1 : 0;
+                DwmSetWindowAttribute(h, 20, ref dark, 4);                  // USE_IMMERSIVE_DARK_MODE
+                int round = 2; DwmSetWindowAttribute(h, 33, ref round, 4);  // WINDOW_CORNER_PREFERENCE = ROUND
+                int acrylic = 3;                                            // SYSTEMBACKDROP_TYPE = TRANSIENTWINDOW
+                return DwmSetWindowAttribute(h, 38, ref acrylic, 4) == 0;
+            }
+            catch { return false; }
+        }
+    }
+}
