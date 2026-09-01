@@ -53,6 +53,7 @@ namespace NoteDock
         public bool HoverOpen = true;
         public double HeightRatio = 0.72;   // open height, as a fraction of the screen
         public double TabHeight = 120;      // closed height, in pixels
+        public string TabStyle = "nub";     // nub | rail | seam
         public double AnimMs = 110;         // open transition, ms (0 = fully instant)
         public string NotesDir = "";
 
@@ -99,6 +100,11 @@ namespace NoteDock
                     else if (k == "pinned") c.Pinned = (v == "1");
                     else if (k == "hoveropen") c.HoverOpen = (v != "0");
                     else if (k == "notesdir") c.NotesDir = v;
+                    else if (k == "tabstyle")
+                    {
+                        string s = v.ToLowerInvariant();
+                        if (s == "seam" || s == "nub" || s == "rail") c.TabStyle = s;
+                    }
                     else if (k == "heightratio")
                     {
                         double d;
@@ -135,6 +141,7 @@ namespace NoteDock
                 sb.AppendLine("hoveropen=" + (HoverOpen ? "1" : "0"));
                 sb.AppendLine("heightratio=" + HeightRatio.ToString("0.00", CultureInfo.InvariantCulture));
                 sb.AppendLine("tabheight=" + TabHeight.ToString("0", CultureInfo.InvariantCulture));
+                sb.AppendLine("tabstyle=" + TabStyle);
                 sb.AppendLine("animms=" + AnimMs.ToString("0", CultureInfo.InvariantCulture));
                 sb.AppendLine("notesdir=" + NotesDir);
                 File.WriteAllText(IniPath(), sb.ToString());
@@ -190,6 +197,7 @@ namespace NoteDock
     {
         const double PanelW     = 348;   // full panel width
         const double HandleW    = 12;    // sliver that stays at the screen edge
+        double TabW { get { return cfg.TabStyle == "seam" ? 6 : HandleW; } }
         const double TileBase   = 34;    // dock tile size at rest
         const double TileGap    = 8;
         const double DockGlassH = 52;
@@ -215,6 +223,7 @@ namespace NoteDock
         // backdrop blur. Palette stays greyscale with a single graphite accent.
         Brush Ink, Ink60, Ink40, Accent, Hover, Divider, Rim;
         Brush Glass, GlassBd, Pill, PillHot, AddBg, AddBd;
+        Brush TabSheen, Seam, SeamHot, SeamWash;
         Brush TileBg, TileRim, TileInk, SelBg, SelRim, SelInk;
         Brush PanelGlass, PanelSolid, SheetBg;
         string ThumbHex;
@@ -231,6 +240,24 @@ namespace NoteDock
             return g;
         }
 
+        static Color Col(string hex)
+        {
+            return ((SolidColorBrush)new BrushConverter().ConvertFromString(hex)).Color;
+        }
+
+        // Three-stop vertical gradient: used for the seam, which fades out at both ends.
+        static Brush VGrad3(string a, string mid, string b)
+        {
+            var g = new LinearGradientBrush();
+            g.StartPoint = new Point(0, 0);
+            g.EndPoint = new Point(0, 1);
+            g.GradientStops.Add(new GradientStop(Col(a), 0));
+            g.GradientStops.Add(new GradientStop(Col(mid), 0.5));
+            g.GradientStops.Add(new GradientStop(Col(b), 1));
+            g.Freeze();
+            return g;
+        }
+
         void ApplyTheme()
         {
             if (cfg.Theme == "dark")
@@ -243,7 +270,11 @@ namespace NoteDock
                 // both landed around #2E3035 and the chips dissolved into the capsule.
                 Glass = VGrad("#12FFFFFF", "#04FFFFFF");
                 GlassBd = VGrad("#3DFFFFFF", "#0AFFFFFF");
-                Pill  = Frz("#4DFFFFFF"); PillHot = Frz("#B3FFFFFF");
+                Pill  = VGrad("#8CFFFFFF", "#40FFFFFF"); PillHot = VGrad("#FFFFFFFF", "#99FFFFFF");
+                TabSheen = VGrad("#1AFFFFFF", "#05FFFFFF");
+                Seam    = VGrad3("#00FFFFFF", "#C4FFFFFF", "#00FFFFFF");
+                SeamHot = VGrad3("#26FFFFFF", "#FFFFFFFF", "#26FFFFFF");
+                SeamWash = VGrad3("#00FFFFFF", "#0FFFFFFF", "#00FFFFFF");
                 AddBg = VGrad("#1FFFFFFF", "#0AFFFFFF"); AddBd = VGrad("#42FFFFFF", "#0DFFFFFF");
                 TileBg  = VGrad("#41434D", "#2E3038");
                 TileRim = VGrad("#4DFFFFFF", "#0DFFFFFF");
@@ -266,7 +297,11 @@ namespace NoteDock
                 Rim   = VGrad("#D9FFFFFF", "#14000000");
                 Glass = VGrad("#8CFFFFFF", "#33FFFFFF");
                 GlassBd = VGrad("#F2FFFFFF", "#1A000000");
-                Pill  = Frz("#40000000"); PillHot = Frz("#8C000000");
+                Pill  = VGrad("#59000000", "#2E000000"); PillHot = VGrad("#A6000000", "#66000000");
+                TabSheen = VGrad("#66FFFFFF", "#0F000000");
+                Seam    = VGrad3("#00000000", "#8C000000", "#00000000");
+                SeamHot = VGrad3("#1F000000", "#D9000000", "#1F000000");
+                SeamWash = VGrad3("#00FFFFFF", "#4DFFFFFF", "#00FFFFFF");
                 AddBg = VGrad("#73FFFFFF", "#1FFFFFFF"); AddBd = VGrad("#FFFFFFFF", "#1F000000");
                 TileBg  = VGrad("#FFFFFFFF", "#E6E7EC");
                 TileRim = VGrad("#FFFFFFFF", "#1F000000");
@@ -418,7 +453,7 @@ namespace NoteDock
             shell = new Grid();
             root.Child = shell;
 
-            var cH = new ColumnDefinition(); cH.Width = new GridLength(HandleW);
+            var cH = new ColumnDefinition(); cH.Width = new GridLength(TabW);
             var cC = new ColumnDefinition(); cC.Width = new GridLength(1, GridUnitType.Star);
             if (right) { shell.ColumnDefinitions.Add(cH); shell.ColumnDefinitions.Add(cC); }
             else       { shell.ColumnDefinitions.Add(cC); shell.ColumnDefinitions.Add(cH); }
@@ -428,16 +463,52 @@ namespace NoteDock
             handle.Background = Brushes.Transparent;
             handle.Cursor = Cursors.Hand;
             handle.ToolTip = "Hover or click to open  (Ctrl+Alt+N)";
+
             var pill = new Border();
-            pill.Width = 4; pill.Height = 48;
-            pill.CornerRadius = new CornerRadius(2);
-            pill.Background = Pill;
             pill.HorizontalAlignment = HorizontalAlignment.Center;
             pill.VerticalAlignment = VerticalAlignment.Center;
+
+            if (cfg.TabStyle == "seam")
+            {
+                // A light seam down the outer edge, fading out at both ends.
+                handle.Background = SeamWash;
+                pill.Width = 2.5;
+                pill.Height = double.NaN;
+                pill.VerticalAlignment = VerticalAlignment.Stretch;
+                pill.Margin = new Thickness(0, 14, 0, 14);
+                pill.HorizontalAlignment = right ? HorizontalAlignment.Left : HorizontalAlignment.Right;
+                pill.CornerRadius = new CornerRadius(1.5);
+                pill.Background = Seam;
+            }
+            else if (cfg.TabStyle == "nub")
+            {
+                // The window itself shrinks to a small capsule, so the tab IS the nub.
+                handle.Background = Brushes.Transparent;
+                pill.Width = 4; pill.Height = 26;
+                pill.CornerRadius = new CornerRadius(2);
+                pill.Background = Pill;
+            }
+            else
+            {
+                // rail: a sheened strip with a grip that grows under the cursor
+                handle.Background = TabSheen;
+                pill.Width = 5; pill.Height = 56;
+                pill.CornerRadius = new CornerRadius(2.5);
+                pill.Background = Pill;
+            }
             handle.Child = pill;
+
             handle.MouseLeftButtonUp += delegate { if (expanded) Collapse(); else Expand(true); };
-            handle.MouseEnter += delegate { pill.Background = PillHot; };
-            handle.MouseLeave += delegate { pill.Background = Pill; };
+            handle.MouseEnter += delegate
+            {
+                pill.Background = (cfg.TabStyle == "seam") ? SeamHot : PillHot;
+                if (cfg.TabStyle == "rail") pill.Height = 74;
+            };
+            handle.MouseLeave += delegate
+            {
+                pill.Background = (cfg.TabStyle == "seam") ? Seam : Pill;
+                if (cfg.TabStyle == "rail") pill.Height = 56;
+            };
             Grid.SetColumn(handle, right ? 0 : 1);
             shell.Children.Add(handle);
 
@@ -1998,8 +2069,8 @@ namespace NoteDock
             // Flush with the screen edge when open: throwing the mouse at the edge to open
             // must leave the cursor inside the panel, or it would instantly re-close.
             if (cfg.Side == "right")
-                return exp ? (wa.Right - PanelW) : (wa.Right - HandleW);
-            return exp ? wa.Left : (wa.Left - PanelW + HandleW);
+                return exp ? (wa.Right - PanelW) : (wa.Right - TabW);
+            return exp ? wa.Left : (wa.Left - PanelW + TabW);
         }
 
         double FullHeight()
@@ -2016,7 +2087,8 @@ namespace NoteDock
         void SetShape(bool open)
         {
             Rect wa = SystemParameters.WorkArea;
-            double h = open ? FullHeight() : Math.Min(cfg.TabHeight, wa.Height - 16);
+            double tabH = (cfg.TabStyle == "nub") ? 64 : cfg.TabHeight;
+            double h = open ? FullHeight() : Math.Min(tabH, wa.Height - 16);
             Width = PanelW;
             Height = h;
             Top = wa.Top + (wa.Height - h) / 2;

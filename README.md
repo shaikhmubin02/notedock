@@ -77,6 +77,16 @@ body — typing in a note never rewrites the header above it. Click the title or
 
 `Scratch` is always the first tile: the throwaway pad. It can't be renamed or deleted.
 
+### The closed tab
+
+Three shapes, set with `tabstyle` in `notedock.ini`:
+
+- **`nub`** (default) — a small 12x64 capsule. The window shrinks to it, so it is a real
+  rounded pill rather than a slab with rounded corners drawn on. Least intrusive.
+- **`rail`** — a 12x120 sheened strip with a grip that grows under your cursor. Biggest
+  target, most obvious affordance.
+- **`seam`** — a 6px sliver with one bright hairline fading out at both ends. Most discreet.
+
 ## The dock
 
 <div align="center">
@@ -127,8 +137,9 @@ NoteDock first, and delete the file to reset:
 ```ini
 side=right          ; right | left
 theme=light         ; light | dark
+tabstyle=nub        ; nub | rail | seam - shape of the closed tab
 heightratio=0.72    ; open height, as a fraction of the screen
-tabheight=120       ; height of the closed tab, in pixels
+tabheight=120       ; height of the closed tab (rail and seam only)
 animms=110          ; open transition in ms; 0 is perfectly instant
 notesdir=           ; where the .txt files go; blank = Documents\NoteDock
 ```
