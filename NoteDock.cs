@@ -51,6 +51,7 @@ namespace NoteDock
         public string Theme = "light";      // "light" or "dark"
         public bool Pinned = false;
         public bool HoverOpen = true;
+        public bool ShowTab = true;         // the sliver left at the screen edge
         public double HeightRatio = 0.72;   // open height, as a fraction of the screen
         public double TabHeight = 120;      // closed height, in pixels
         public double AnimMs = 110;         // open transition, ms (0 = fully instant)
@@ -98,6 +99,7 @@ namespace NoteDock
                     else if (k == "theme") c.Theme = (v == "dark") ? "dark" : "light";
                     else if (k == "pinned") c.Pinned = (v == "1");
                     else if (k == "hoveropen") c.HoverOpen = (v != "0");
+                    else if (k == "showtab") c.ShowTab = (v != "0");
                     else if (k == "notesdir") c.NotesDir = v;
                     else if (k == "heightratio")
                     {
@@ -133,6 +135,7 @@ namespace NoteDock
                 sb.AppendLine("theme=" + Theme);
                 sb.AppendLine("pinned=" + (Pinned ? "1" : "0"));
                 sb.AppendLine("hoveropen=" + (HoverOpen ? "1" : "0"));
+                sb.AppendLine("showtab=" + (ShowTab ? "1" : "0"));
                 sb.AppendLine("heightratio=" + HeightRatio.ToString("0.00", CultureInfo.InvariantCulture));
                 sb.AppendLine("tabheight=" + TabHeight.ToString("0", CultureInfo.InvariantCulture));
                 sb.AppendLine("animms=" + AnimMs.ToString("0", CultureInfo.InvariantCulture));
@@ -294,6 +297,7 @@ namespace NoteDock
         Popup slashPopup;
         StackPanel slashList;
         Border settingsSheet;
+        Border tabSwitch;
         bool settingsOpen;
         readonly List<int> slashVisible = new List<int>();
         int slashStart = -1, slashSel;
@@ -392,6 +396,7 @@ namespace NoteDock
 
             Native.RegisterHotKey(hwnd, 1, Native.MOD_CONTROL | Native.MOD_ALT, 0x4E);                    // Ctrl+Alt+N
             Native.RegisterHotKey(hwnd, 2, Native.MOD_CONTROL | Native.MOD_ALT | Native.MOD_SHIFT, 0x4E); // Ctrl+Alt+Shift+N
+            Native.RegisterHotKey(hwnd, 3, Native.MOD_CONTROL | Native.MOD_ALT, 0x48);                    // Ctrl+Alt+H
 
             // Warm the visual tree once while parked off-screen (font realisation, first
             // measure/arrange, glyph caches) so the very first open costs the same as the
@@ -685,6 +690,8 @@ namespace NoteDock
                 cfg.Side == "left" ? 0 : 1, delegate(int i) { SetSide(i == 0 ? "left" : "right"); })));
 
             sp.Children.Add(SectionLabel("BEHAVIOUR"));
+            tabSwitch = Switch(cfg.ShowTab, delegate(bool v) { SetShowTab(v); });
+            sp.Children.Add(SettingRow("Show edge tab", tabSwitch));
             sp.Children.Add(SettingRow("Open on hover", Switch(cfg.HoverOpen,
                 delegate(bool v) { cfg.HoverOpen = v; cfg.Save(); })));
             sp.Children.Add(SettingRow("Keep panel open", Switch(cfg.Pinned,
@@ -777,7 +784,17 @@ namespace NoteDock
             };
             paint();
             track.MouseLeftButtonUp += delegate { state = !state; paint(); changed(state); };
+            // A switch whose value a shortcut can also flip has to be told about it, or the
+            // sheet shows a stale knob the next time it is opened.
+            track.Tag = (Action<bool>)delegate(bool v) { state = v; paint(); };
             return track;
+        }
+
+        static void SyncSwitch(Border sw, bool on)
+        {
+            if (sw == null) return;
+            var set = sw.Tag as Action<bool>;
+            if (set != null) set(on);
         }
 
         StackPanel Segmented(string[] labels, int sel, Action<int> pick)
@@ -2016,8 +2033,9 @@ namespace NoteDock
             CommitTitle();
             SaveCurrent(false);
             StopAnim();
+            bool wasActive = IsActive;   // Place() may hide the window, which deactivates it
             Place();   // closing is instant: nothing is faster than one frame
-            if (IsActive && prevForeground != IntPtr.Zero)
+            if (wasActive && prevForeground != IntPtr.Zero)
             {
                 try { Native.SetForegroundWindow(prevForeground); } catch { }
                 prevForeground = IntPtr.Zero;
@@ -2060,6 +2078,19 @@ namespace NoteDock
             if (expanded && IsActive) Collapse();
             else Expand(focus);
         }
+
+        // Hiding the edge tab leaves nothing of NoteDock on screen at all. The global
+        // hotkey and the tray icon are then the only ways back in - which is the point.
+        void SetShowTab(bool show)
+        {
+            if (cfg.ShowTab == show) return;
+            cfg.ShowTab = show;
+            cfg.Save();
+            SyncSwitch(tabSwitch, show);
+            Place();
+        }
+
+        void ToggleTab() { SetShowTab(!cfg.ShowTab); }
 
         void TogglePin()
         {
@@ -2108,6 +2139,9 @@ namespace NoteDock
             Height = h;
             Top = wa.Top + (wa.Height - h) / 2;
             if (content != null) content.Visibility = open ? Visibility.Visible : Visibility.Collapsed;
+            // With the tab hidden there is nothing left to draw when shut, and a 12px
+            // sliver at the edge would defeat the whole point of hiding it.
+            Visibility = (open || cfg.ShowTab) ? Visibility.Visible : Visibility.Hidden;
         }
 
         void Reposition() { Place(); }
@@ -2488,6 +2522,7 @@ namespace NoteDock
                 "GLOBAL\r\n" +
                 "  Ctrl+Alt+N             Open / close NoteDock\r\n" +
                 "  Ctrl+Alt+Shift+N       New note from anywhere\r\n" +
+                "  Ctrl+Alt+H             Hide / show the edge tab\r\n" +
                 "\r\nIN THE PANEL\r\n" +
                 "  Esc  /  Ctrl+W         Close\r\n" +
                 "  Ctrl+N                 New note\r\n" +
@@ -2579,7 +2614,13 @@ namespace NoteDock
             saveTimer.Stop();
             CommitTitle();
             SaveCurrent(false);
-            try { Native.UnregisterHotKey(hwnd, 1); Native.UnregisterHotKey(hwnd, 2); } catch { }
+            try
+            {
+                Native.UnregisterHotKey(hwnd, 1);
+                Native.UnregisterHotKey(hwnd, 2);
+                Native.UnregisterHotKey(hwnd, 3);
+            }
+            catch { }
             if (tray != null) { tray.Visible = false; tray.Dispose(); }
             Application.Current.Shutdown();
         }
@@ -2588,7 +2629,9 @@ namespace NoteDock
         {
             if (msg == 0x0312)   // WM_HOTKEY
             {
-                if (wp.ToInt32() == 2) { Expand(true); NewNote(); }
+                int id = wp.ToInt32();
+                if (id == 2) { Expand(true); NewNote(); }
+                else if (id == 3) ToggleTab();
                 else Toggle(true);
                 handled = true;
             }

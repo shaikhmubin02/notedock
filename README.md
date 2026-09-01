@@ -93,6 +93,7 @@ notes than fit, the extras collapse behind a `…` tile.
 | --- | --- |
 | `Ctrl` `Alt` `N` | Open / close, from any app |
 | `Ctrl` `Alt` `Shift` `N` | New note, from any app |
+| `Ctrl` `Alt` `H` | Hide / show the edge tab, from any app |
 | `Esc` / `Ctrl` `W` | Close |
 | `Ctrl` `N` | New note |
 | `Ctrl` `D` | Delete note (recoverable in `_trash`) |
@@ -120,18 +121,23 @@ Deleting moves the file to a `_trash` subfolder. Nothing is ever destroyed.
 <img src="docs/settings-light.png" width="300" alt="Settings">
 </div>
 
-The gear covers theme, dock side, open-on-hover, pin, start-with-Windows, notes folder
-and shortcuts. Rarer knobs live in `notedock.ini` next to the executable — close
-NoteDock first, and delete the file to reset:
+The gear covers theme, dock side, the edge tab, open-on-hover, pin, start-with-Windows,
+notes folder and shortcuts. Rarer knobs live in `notedock.ini` next to the executable —
+close NoteDock first, and delete the file to reset:
 
 ```ini
 side=right          ; right | left
 theme=light         ; light | dark
 heightratio=0.72    ; open height, as a fraction of the screen
 tabheight=120       ; height of the closed tab, in pixels
+showtab=1           ; 1 | 0 - with 0 the edge tab is invisible; Ctrl+Alt+N still opens it
 animms=110          ; open transition in ms; 0 is perfectly instant
 notesdir=           ; where the .txt files go; blank = Documents\NoteDock
 ```
+
+**Show edge tab** turns the sliver at the screen edge off entirely, so NoteDock leaves
+nothing on screen until you call it. `Ctrl` `Alt` `H` flips it from anywhere, and the
+panel still answers `Ctrl` `Alt` `N` and the tray icon while it is hidden.
 
 ## Where your notes live
 
