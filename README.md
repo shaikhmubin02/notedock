@@ -2,15 +2,13 @@
 
 # NoteDock
 
-**A quick-notes panel that lives on the edge of your screen.**
-Hover the tab, type, move away. That's the whole product.
+**A quick-notes panel, one double-tap of Ctrl away.**
+Tap, type, move away. That's the whole product.
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-black.svg)](LICENSE)
 [![Platform](https://img.shields.io/badge/platform-Windows%2010%20%2F%2011-black.svg)]()
 [![Size](https://img.shields.io/badge/binary-70%20KB-black.svg)]()
 [![Dependencies](https://img.shields.io/badge/dependencies-none-black.svg)]()
-
-<img src="docs/demo.gif" width="760" alt="NoteDock demo: hover the screen edge, the panel opens, the dock magnifies, pick a note, move away and it's gone">
 
 </div>
 
@@ -22,15 +20,18 @@ Hover the tab, type, move away. That's the whole product.
 
 Every note app wants to be your second brain. This one wants to be a sticky note.
 
+- **Two taps of Ctrl** and it is in front of you. Nothing else on the machine uses that.
 - **70 KB.** One executable. No installer, no runtime to download, no service, no account, no network.
 - **Zero dependencies.** Compiles with the C# compiler that already ships inside Windows.
 - **Your notes are `.txt` files** in a normal folder. Open them in Notepad. Grep them. Sync them. Delete the app and they're still there.
 - **Asleep when closed.** 0 ms of CPU while the panel is shut.
 - **Opens in ~60 ms**, in a single frame.
+- **Sits where you want it** — on a screen edge, floating in the middle, or full screen.
+- **Follows your Windows light/dark setting**, live, in Apple's system palette.
 
 ## Install
 
-**Download** the latest `NoteDock.exe` from [Releases](https://github.com/shaikhmubin02/notedock/releases), double-click it, done. A tab appears on your right screen edge and an icon in the tray.
+**Download** the latest `NoteDock.exe` from [Releases](https://github.com/shaikhmubin02/notedock/releases), double-click it, done. A tab appears on your right screen edge and an icon in the tray. Double-tap `Ctrl` to open it.
 
 **Or build it yourself** — there is genuinely nothing to install first:
 
@@ -145,10 +146,14 @@ Deleting moves the file to a `_trash` subfolder. Nothing is ever destroyed.
 <img src="docs/settings-light.png" width="300" alt="Settings">
 </div>
 
-The gear covers theme, dock side, the edge tab, open-on-hover, pin, start-with-Windows,
-notes folder and shortcuts. **Theme** defaults to **Auto**, which follows the Windows
-light/dark setting and switches with it, live - pick Light or Dark to pin it instead. Rarer knobs live in `notedock.ini` next to the executable —
-close NoteDock first, and delete the file to reset:
+The gear covers theme, layout, dock side, the edge tab, open-on-hover, double-tap,
+pin, start-with-Windows, notes folder and shortcuts. Controls that cannot apply are not
+shown: with the panel in the middle of the screen there is no dock side and no edge tab
+to configure.
+
+**Theme** defaults to **Auto**, which follows the Windows light/dark setting and switches
+with it, live — pick Light or Dark to pin it instead. Rarer knobs live in `notedock.ini`
+next to the executable — close NoteDock first, and delete the file to reset:
 
 ```ini
 side=right          ; right | left - which edge, in the edge layout
@@ -157,14 +162,15 @@ theme=system        ; system | light | dark - system follows Windows
 doubletap=1         ; 1 | 0 - tap Ctrl twice to open or close
 heightratio=0.72    ; open height, as a fraction of the screen
 tabheight=120       ; height of the closed tab, in pixels
-showtab=1           ; 1 | 0 - with 0 the edge tab is invisible; Ctrl+Alt+N still opens it
+showtab=1           ; 1 | 0 - with 0 the edge tab is invisible; the shortcuts still open it
 animms=110          ; open transition in ms; 0 is perfectly instant
 notesdir=           ; where the .txt files go; blank = Documents\NoteDock
 ```
 
 **Show edge tab** turns the sliver at the screen edge off entirely, so NoteDock leaves
 nothing on screen until you call it. `Ctrl` `Alt` `H` flips it from anywhere, and the
-panel still answers `Ctrl` `Alt` `N` and the tray icon while it is hidden.
+panel still answers a double-tap of `Ctrl` and the tray icon while it is hidden. The
+centre and full layouts leave nothing on screen either way — there is no tab to hide.
 
 ## Where your notes live
 
