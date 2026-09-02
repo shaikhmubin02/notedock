@@ -3284,8 +3284,6 @@ namespace NoteDock
         static bool held, tainted;
         static DateTime lastTap = DateTime.MinValue;
 
-        public static bool On { get { return hook != IntPtr.Zero; } }
-
         public static void Start(Action onDoubleTap)
         {
             if (hook != IntPtr.Zero) return;
