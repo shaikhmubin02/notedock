@@ -67,7 +67,10 @@ Type `/` anywhere for a Raycast-style palette. Arrow keys, Enter, or click.
 <img src="docs/slash-light.png" width="300" alt="Slash command palette">
 </div>
 
-`/todo` `/bullet` `/h1` `/h2` `/h3` `/divider` `/date` `/time`
+`/text` `/todo` `/bullet` `/h1` `/h2` `/h3` `/divider` `/date` `/time`
+
+`/h1`-`/h3` change the heading on the line you are on, whatever it is now, and
+`/text` (also `/p`) turns a heading back into an ordinary line.
 
 ## Notes and titles
 
@@ -122,12 +125,13 @@ Deleting moves the file to a `_trash` subfolder. Nothing is ever destroyed.
 </div>
 
 The gear covers theme, dock side, the edge tab, open-on-hover, pin, start-with-Windows,
-notes folder and shortcuts. Rarer knobs live in `notedock.ini` next to the executable —
+notes folder and shortcuts. **Theme** defaults to **Auto**, which follows the Windows
+light/dark setting and switches with it, live - pick Light or Dark to pin it instead. Rarer knobs live in `notedock.ini` next to the executable —
 close NoteDock first, and delete the file to reset:
 
 ```ini
 side=right          ; right | left
-theme=light         ; light | dark
+theme=system        ; system | light | dark - system follows Windows
 heightratio=0.72    ; open height, as a fraction of the screen
 tabheight=120       ; height of the closed tab, in pixels
 showtab=1           ; 1 | 0 - with 0 the edge tab is invisible; Ctrl+Alt+N still opens it

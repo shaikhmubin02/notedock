@@ -48,7 +48,8 @@ namespace NoteDock
     public class Config
     {
         public string Side = "right";
-        public string Theme = "light";      // "light" or "dark"
+        // "system" follows Windows and is the default; "light" and "dark" pin it.
+        public string Theme = "system";
         public bool Pinned = false;
         public bool HoverOpen = true;
         public bool ShowTab = true;         // the sliver left at the screen edge
@@ -96,7 +97,8 @@ namespace NoteDock
                     string k = line.Substring(0, i).Trim().ToLowerInvariant();
                     string v = line.Substring(i + 1).Trim();
                     if (k == "side") c.Side = (v == "left") ? "left" : "right";
-                    else if (k == "theme") c.Theme = (v == "dark") ? "dark" : "light";
+                    else if (k == "theme")
+                        c.Theme = (v == "dark") ? "dark" : (v == "light") ? "light" : "system";
                     else if (k == "pinned") c.Pinned = (v == "1");
                     else if (k == "hoveropen") c.HoverOpen = (v != "0");
                     else if (k == "showtab") c.ShowTab = (v != "0");
@@ -206,7 +208,11 @@ namespace NoteDock
         const double BodySize   = 13.5;
         const double MaxMag     = 0.62;  // macOS-style magnification amount
 
-        static readonly FontFamily UiFont   = new FontFamily("Segoe UI Variable Text, Segoe UI");
+        // Apple's own UI stack, in Apple's own order, with the nearest thing Windows
+        // ships at the end. SF Pro is a free download, so anyone who has installed it
+        // gets real San Francisco; everyone else lands on Segoe UI Variable.
+        static readonly FontFamily UiFont   = new FontFamily(
+            "SF Pro Text, SF Pro Display, SF Pro, Helvetica Neue, Segoe UI Variable Text, Segoe UI");
         static readonly FontFamily IconFont = new FontFamily("Segoe Fluent Icons, Segoe MDL2 Assets");
         // Pin the marker glyphs to one font. Left to fallback, U+2611 resolves from Segoe
         // UI Emoji as a heavy filled box while U+2610 comes from elsewhere as a thin
@@ -215,13 +221,29 @@ namespace NoteDock
 
         // Liquid glass: every surface is a translucent slab with a bright specular rim
         // along its top edge fading to nothing at the bottom, floated over the real DWM
-        // backdrop blur. Palette stays greyscale with a single graphite accent.
-        Brush Ink, Ink60, Ink40, Accent, Hover, Divider, Rim;
+        // backdrop blur. The rims and veils are plain white light - a material effect,
+        // not a colour - and every actual colour is Apple's system palette:
+        //   text        label / secondaryLabel / tertiaryLabel
+        //   quiet fills the systemFill steps
+        //   chips       systemGray4-6
+        //   hairlines   separator
+        //   accent      systemBlue, #007AFF light and #0A84FF dark
+        Brush Ink, Ink60, Ink40, Accent, TextSel, Hover, Divider, Rim;
         Brush Glass, GlassBd, Pill, PillHot, AddBg, AddBd;
         Brush TileBg, TileRim, TileInk, SelBg, SelRim, SelInk;
         Brush PanelGlass, PanelSolid, SheetBg;
+        // System Settings is built from grouped cards: a recessed page with raised
+        // rounded cards on it, one shade apart. Red is Apple's destructive tint.
+        Brush GroupedBg, CardBg, Danger;
         string ThumbHex;
         bool DarkChrome;
+
+        // Anything drawn on top of the accent fill. macOS turns it white: full strength
+        // for the content, knocked back for the little surfaces underneath it.
+        static readonly Brush OnAccent   = Frz("#FFFFFFFF");
+        static readonly Brush OnAccent70 = Frz("#B3FFFFFF");
+        static readonly Brush OnAccentBg = Frz("#26FFFFFF");
+        static readonly Brush OnAccentBd = Frz("#59FFFFFF");
 
         // Vertical gradient, top colour to bottom colour. The workhorse of the glass look.
         static Brush VGrad(string top, string bottom)
@@ -234,53 +256,76 @@ namespace NoteDock
             return g;
         }
 
+        // The appearance to draw. "system" is the default and means: whatever Windows
+        // is set to at this moment - the app follows it as it changes.
+        bool WantDark()
+        {
+            if (cfg.Theme == "dark") return true;
+            if (cfg.Theme == "light") return false;
+            return Native.SystemDark();
+        }
+
         void ApplyTheme()
         {
-            if (cfg.Theme == "dark")
+            if (WantDark())
             {
-                Ink   = Frz("#F7F8F8"); Ink60 = Frz("#8A8F98"); Ink40 = Frz("#62666D");
-                Accent = Frz("#E4E5E8");
-                Hover = Frz("#1AFFFFFF"); Divider = Frz("#12FFFFFF");
+                // label, then secondaryLabel and tertiaryLabel: white tinted #EBEBF5 at
+                // 60% and 30%, which is how Apple greys text down on a dark background.
+                Ink   = Frz("#FFFFFFFF"); Ink60 = Frz("#99EBEBF5"); Ink40 = Frz("#4DEBEBF5");
+                Accent = Frz("#0A84FF");        // systemBlue (dark)
+                TextSel = Frz("#3F638B");       // selectedTextBackground (dark)
+                Hover = Frz("#2E767680");       // quaternarySystemFill
+                Divider = Frz("#A6545458");     // separator
                 Rim   = VGrad("#4DFFFFFF", "#0AFFFFFF");
                 // The tray must sit BELOW the tiles, as it does in light mode. Previously
                 // both landed around #2E3035 and the chips dissolved into the capsule.
                 Glass = VGrad("#12FFFFFF", "#04FFFFFF");
                 GlassBd = VGrad("#3DFFFFFF", "#0AFFFFFF");
-                Pill  = Frz("#4DFFFFFF"); PillHot = Frz("#B3FFFFFF");
-                AddBg = VGrad("#1FFFFFFF", "#0AFFFFFF"); AddBd = VGrad("#42FFFFFF", "#0DFFFFFF");
-                TileBg  = VGrad("#41434D", "#2E3038");
+                Pill  = Frz("#4DEBEBF5"); PillHot = Frz("#99EBEBF5");
+                AddBg = VGrad("#3D767680", "#1F767680"); AddBd = VGrad("#42FFFFFF", "#0DFFFFFF");
+                TileBg  = VGrad("#3A3A3C", "#2C2C2E");         // systemGray4 -> systemGray5
                 TileRim = VGrad("#4DFFFFFF", "#0DFFFFFF");
-                TileInk = Frz("#C3C8D2");
-                // Soft light rather than near-white: a pure white chip glares on black.
-                SelBg   = VGrad("#E2E4EA", "#BFC3CE");
+                TileInk = Frz("#99EBEBF5");
+                // The selected chip is the accent, the way macOS fills a selected row.
+                SelBg   = VGrad("#0A84FF", "#0066D6");
                 SelRim  = VGrad("#B3FFFFFF", "#26FFFFFF");
-                SelInk  = Frz("#15171C");
-                PanelGlass = VGrad("#A6212228", "#B80D0E10");
-                PanelSolid = VGrad("#F51A1B20", "#FA0D0E10");
-                SheetBg = Frz("#FF141519");     // fully opaque: nothing bleeds through
-                ThumbHex = "#33FFFFFF";
+                SelInk  = Frz("#FFFFFFFF");
+                PanelGlass = VGrad("#A62C2C2E", "#B81C1C1E");  // systemGray5 -> systemGray6
+                PanelSolid = VGrad("#F52C2C2E", "#FA1C1C1E");
+                SheetBg = Frz("#FF2C2C2E");     // fully opaque: nothing bleeds through
+                GroupedBg = Frz("#FF1C1C1E");   // systemGroupedBackground
+                CardBg  = Frz("#FF2C2C2E");     // secondarySystemGroupedBackground
+                Danger  = Frz("#FF453A");       // systemRed (dark)
+                ThumbHex = "#4DEBEBF5";
                 DarkChrome = true;
             }
             else
             {
-                Ink   = Frz("#0D0E10"); Ink60 = Frz("#6B6F76"); Ink40 = Frz("#9CA0A8");
-                Accent = Frz("#24262B");
-                Hover = Frz("#12000000"); Divider = Frz("#12000000");
+                // label is flat black on iOS; the greys under it are #3C3C43 at 60% and
+                // 30%, so they pick up a trace of the paper instead of going muddy.
+                Ink   = Frz("#FF000000"); Ink60 = Frz("#993C3C43"); Ink40 = Frz("#4D3C3C43");
+                Accent = Frz("#007AFF");        // systemBlue (light)
+                TextSel = Frz("#B3D7FF");       // selectedTextBackground (light)
+                Hover = Frz("#14747480");       // quaternarySystemFill
+                Divider = Frz("#4A3C3C43");     // separator
                 Rim   = VGrad("#D9FFFFFF", "#14000000");
-                Glass = VGrad("#8CFFFFFF", "#33FFFFFF");
+                Glass = VGrad("#26787880", "#14787880");   // systemFill: tiles read above it
                 GlassBd = VGrad("#F2FFFFFF", "#1A000000");
-                Pill  = Frz("#40000000"); PillHot = Frz("#8C000000");
-                AddBg = VGrad("#73FFFFFF", "#1FFFFFFF"); AddBd = VGrad("#FFFFFFFF", "#1F000000");
-                TileBg  = VGrad("#FFFFFFFF", "#E6E7EC");
+                Pill  = Frz("#4D3C3C43"); PillHot = Frz("#993C3C43");
+                AddBg = VGrad("#1F767680", "#0F747480"); AddBd = VGrad("#FFFFFFFF", "#1F000000");
+                TileBg  = VGrad("#FFFFFFFF", "#F2F2F7");       // systemBackground -> Gray6
                 TileRim = VGrad("#FFFFFFFF", "#1F000000");
-                TileInk = Frz("#5A5E66");
-                SelBg   = VGrad("#3C3E45", "#1B1D22");
+                TileInk = Frz("#993C3C43");
+                SelBg   = VGrad("#007AFF", "#005FD1");
                 SelRim  = VGrad("#80FFFFFF", "#1F000000");
-                SelInk  = Frz("#FFFFFF");
-                PanelGlass = VGrad("#DEFFFFFF", "#D1F1F2F6");
-                PanelSolid = VGrad("#FCFFFFFF", "#FCF6F7FA");
-                SheetBg = Frz("#FFFAFBFC");     // fully opaque: nothing bleeds through
-                ThumbHex = "#2E000000";
+                SelInk  = Frz("#FFFFFFFF");
+                PanelGlass = VGrad("#DEFFFFFF", "#D1F2F2F7");
+                PanelSolid = VGrad("#FCFFFFFF", "#FCF2F2F7");
+                SheetBg = Frz("#FFFFFFFF");     // fully opaque: nothing bleeds through
+                GroupedBg = Frz("#FFF2F2F7");   // systemGroupedBackground
+                CardBg  = Frz("#FFFFFFFF");     // secondarySystemGroupedBackground
+                Danger  = Frz("#FF3B30");       // systemRed (light)
+                ThumbHex = "#4D3C3C43";
                 DarkChrome = false;
             }
         }
@@ -296,9 +341,9 @@ namespace NoteDock
         TextBox titleBox;
         Popup slashPopup;
         StackPanel slashList;
-        Border settingsSheet;
+        Border settingsSheet, shortcutsSheet, hoverBubble;
         Border tabSwitch;
-        bool settingsOpen;
+        bool settingsOpen, shortcutsOpen;
         readonly List<int> slashVisible = new List<int>();
         int slashStart = -1, slashSel;
         DateTime lastSave = DateTime.MinValue;
@@ -317,6 +362,7 @@ namespace NoteDock
         bool dragging;
         double dragOriginX, dragGrabDx, dragX;
         bool expanded, suppressChange, magHot, glassOn, menuOpen, normalizing;
+        bool acrylicOk;                  // the backdrop attribute was accepted at all
         IntPtr hwnd = IntPtr.Zero;
         IntPtr prevForeground = IntPtr.Zero;
         WF.NotifyIcon tray;
@@ -387,7 +433,8 @@ namespace NoteDock
             hwnd = new WindowInteropHelper(this).Handle;
             Native.HideFromAltTab(hwnd);
 
-            glassOn = Native.ApplyGlass(hwnd, DarkChrome);
+            acrylicOk = Native.ApplyGlass(hwnd, DarkChrome);
+            glassOn = GlassNow();
             HwndSource src = HwndSource.FromHwnd(hwnd);
             if (glassOn && src != null && src.CompositionTarget != null)
                 src.CompositionTarget.BackgroundColor = Colors.Transparent;
@@ -408,6 +455,9 @@ namespace NoteDock
 
         Brush PanelBrush() { return glassOn ? PanelGlass : PanelSolid; }
 
+        // Will the acrylic render in a tint that suits the theme we are about to draw?
+        bool GlassNow() { return acrylicOk && Native.GlassUsable(DarkChrome); }
+
         // --------------------------------------------------------------- chrome
 
         void BuildUi()
@@ -420,6 +470,11 @@ namespace NoteDock
             // composites as black in the corners. DWM already rounds the window for us.
             root.BorderThickness = new Thickness(1);
             root.BorderBrush = Rim;          // specular edge of the glass slab
+            // macOS anti-aliases type in greyscale. Windows uses the RGB subpixels, which
+            // fringes a one-pixel stroke blue on one side and red on the other - plain to
+            // see on the dock glyphs. Greyscale is both the Apple behaviour and the end of
+            // the fringing. Set on the root, so every child inherits it.
+            TextOptions.SetTextRenderingMode(root, TextRenderingMode.Grayscale);
             shell = new Grid();
             root.Child = shell;
 
@@ -483,7 +538,7 @@ namespace NoteDock
             titleBox.BorderThickness = new Thickness(0);
             titleBox.Padding = new Thickness(0);
             titleBox.CaretBrush = Ink;
-            titleBox.SelectionBrush = Accent;
+            titleBox.SelectionBrush = TextSel;
             titleBox.AcceptsReturn = false;
             titleBox.MaxLength = 120;
             titleBox.VerticalContentAlignment = VerticalAlignment.Center;
@@ -505,7 +560,7 @@ namespace NoteDock
             Grid.SetColumn(titleHint, 0);
 
             savedFlash = new TextBlock();
-            savedFlash.Text = "saved";
+            savedFlash.Text = "Saved";
             savedFlash.FontFamily = UiFont;
             savedFlash.FontSize = 10.5;
             savedFlash.Foreground = Ink40;
@@ -547,7 +602,7 @@ namespace NoteDock
             editor.BorderThickness = new Thickness(0);
             editor.Foreground = Ink;
             editor.CaretBrush = Ink;
-            editor.SelectionBrush = Accent;
+            editor.SelectionBrush = TextSel;
             editor.FontFamily = UiFont;
             editor.FontSize = BodySize;
             editor.Padding = new Thickness(Pad, 12, 10, 16);
@@ -571,7 +626,7 @@ namespace NoteDock
             content.Children.Add(editor);
 
             hint = new TextBlock();
-            hint.Text = "Start typing...";
+            hint.Text = "Start typing" + ((char)0x2026);   // the real ellipsis, per the HIG
             hint.FontFamily = UiFont;
             hint.FontSize = 13.5;
             hint.Foreground = Ink40;
@@ -592,6 +647,7 @@ namespace NoteDock
             slashCard.Padding = new Thickness(6);
             slashCard.MinWidth = 256;
             slashCard.Child = slashList;
+            TextOptions.SetTextRenderingMode(slashCard, TextRenderingMode.Grayscale);
             var slashShadow = new DropShadowEffect();
             slashShadow.Color = Colors.Black;
             slashShadow.Opacity = DarkChrome ? 0.55 : 0.22;
@@ -646,17 +702,34 @@ namespace NoteDock
             dockCanvas.SizeChanged += delegate { ApplyTileLayout(); };
             dockArea.Children.Add(dockCanvas);
 
+            // The Dock names the icon you are pointing at in a small floating capsule,
+            // not in loose text lying on the background. Same here.
             hoverLabel = new TextBlock();
             hoverLabel.FontFamily = UiFont;
             hoverLabel.FontSize = 11;
-            hoverLabel.Foreground = Ink60;
-            hoverLabel.HorizontalAlignment = HorizontalAlignment.Center;
-            hoverLabel.VerticalAlignment = VerticalAlignment.Top;
-            hoverLabel.Margin = new Thickness(Pad, 8, Pad, 0);
+            hoverLabel.Foreground = Ink;
             hoverLabel.TextTrimming = TextTrimming.CharacterEllipsis;
-            hoverLabel.IsHitTestVisible = false;
-            hoverLabel.Opacity = 0;
-            dockArea.Children.Add(hoverLabel);
+
+            hoverBubble = new Border();
+            hoverBubble.Background = SheetBg;
+            hoverBubble.BorderBrush = GlassBd;
+            hoverBubble.BorderThickness = new Thickness(1);
+            hoverBubble.CornerRadius = new CornerRadius(7);
+            hoverBubble.Padding = new Thickness(9, 3, 9, 4);
+            hoverBubble.HorizontalAlignment = HorizontalAlignment.Center;
+            hoverBubble.VerticalAlignment = VerticalAlignment.Top;
+            hoverBubble.Margin = new Thickness(Pad, 4, Pad, 0);
+            hoverBubble.IsHitTestVisible = false;
+            hoverBubble.Opacity = 0;
+            hoverBubble.Child = hoverLabel;
+            var hoverShadow = new DropShadowEffect();
+            hoverShadow.Color = Colors.Black;
+            hoverShadow.Opacity = DarkChrome ? 0.45 : 0.16;
+            hoverShadow.BlurRadius = 10;
+            hoverShadow.ShadowDepth = 2;
+            hoverShadow.Direction = 270;
+            hoverBubble.Effect = hoverShadow;
+            dockArea.Children.Add(hoverBubble);
 
             Grid.SetRow(dockArea, 2);
             content.Children.Add(dockArea);
@@ -670,76 +743,216 @@ namespace NoteDock
 
         void BuildSettingsSheet(Grid content)
         {
-            settingsSheet = new Border();
-            settingsSheet.Background = SheetBg;         // opaque: it covers the note
-            settingsSheet.Visibility = Visibility.Collapsed;
+            var sp = new StackPanel();
+            sp.Margin = new Thickness(Pad, 0, Pad, 20);
 
+            sp.Children.Add(SectionLabel("Appearance"));
+            sp.Children.Add(Card(new FrameworkElement[]
+            {
+                SettingRow("Theme", Segmented(new string[] { "Light", "Dark", "Auto" },
+                    (cfg.Theme == "light") ? 0 : (cfg.Theme == "dark") ? 1 : 2,
+                    delegate(int i) { SetTheme(i == 0 ? "light" : (i == 1) ? "dark" : "system"); })),
+                SettingRow("Dock side", Segmented(new string[] { "Left", "Right" },
+                    cfg.Side == "left" ? 0 : 1, delegate(int i) { SetSide(i == 0 ? "left" : "right"); })),
+            }));
+
+            sp.Children.Add(SectionLabel("Behaviour"));
+            tabSwitch = Switch(cfg.ShowTab, delegate(bool v) { SetShowTab(v); });
+            sp.Children.Add(Card(new FrameworkElement[]
+            {
+                SettingRow("Show edge tab", tabSwitch),
+                SettingRow("Open on hover", Switch(cfg.HoverOpen,
+                    delegate(bool v) { cfg.HoverOpen = v; cfg.Save(); })),
+                SettingRow("Keep panel open", Switch(cfg.Pinned,
+                    delegate(bool v) { cfg.Pinned = v; cfg.Save(); UpdatePinVisual(); })),
+                SettingRow("Start with Windows", Switch(IsStartupOn(),
+                    delegate(bool v) { SetStartup(v); })),
+            }));
+
+            sp.Children.Add(SectionLabel("Notes"));
+            sp.Children.Add(Card(new FrameworkElement[]
+            {
+                ActionRow("Open notes folder", delegate
+                {
+                    try { System.Diagnostics.Process.Start("explorer.exe", "\"" + cfg.ResolvedNotesDir() + "\""); }
+                    catch { }
+                }),
+                ActionRow("Keyboard shortcuts", delegate { ToggleShortcuts(); }),
+                ActionRow("Quit NoteDock", delegate { ExitApp(); }, true, false),
+            }));
+
+            settingsSheet = Sheet("Settings", sp, delegate { ToggleSettings(); });
+            content.Children.Add(settingsSheet);
+
+            // Added after the settings sheet, so it lands on top of it.
+            BuildShortcutsSheet(content);
+        }
+
+        // The shortcut list as a sheet with real key caps, instead of a Windows message
+        // box full of monospaced padding.
+        void BuildShortcutsSheet(Grid content)
+        {
+            string arrows = ((char)0x2190).ToString() + ((char)0x2192).ToString();
+            var sp = new StackPanel();
+            sp.Margin = new Thickness(Pad, 0, Pad, 20);
+
+            sp.Children.Add(SectionLabel("Anywhere in Windows"));
+            sp.Children.Add(Card(new FrameworkElement[]
+            {
+                KeyRow("Open / close NoteDock", "Ctrl Alt N"),
+                KeyRow("New note anywhere", "Ctrl Alt Shift N"),
+                KeyRow("Hide / show edge tab", "Ctrl Alt H"),
+            }));
+
+            sp.Children.Add(SectionLabel("In the panel"));
+            sp.Children.Add(Card(new FrameworkElement[]
+            {
+                KeyRow("Close", "Esc"),
+                KeyRow("New note", "Ctrl N"),
+                KeyRow("Delete note", "Ctrl D"),
+                KeyRow("Rename", "F2"),
+                KeyRow("Save now", "Ctrl S"),
+                KeyRow("Pin / unpin", "Ctrl P"),
+                KeyRow("Next / previous note", "Ctrl Tab"),
+                KeyRow("Jump to note by position", "Ctrl 1" + ((char)0x2013).ToString() + "9"),
+                KeyRow("Move note along the dock", "Ctrl Shift " + arrows),
+            }));
+
+            shortcutsSheet = Sheet("Keyboard shortcuts", sp, delegate { ToggleShortcuts(); });
+            content.Children.Add(shortcutsSheet);
+        }
+
+        // A sheet over the note: header bar with a Done button, then the content on the
+        // recessed grouped background.
+        Border Sheet(string title, FrameworkElement body, Action done)
+        {
             var sv = new ScrollViewer();
             sv.VerticalScrollBarVisibility = ScrollBarVisibility.Auto;
             sv.HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled;
             try { sv.Resources.MergedDictionaries.Add((ResourceDictionary)XamlReader.Parse(ScrollBarXaml.Replace("THUMBCOLOR", ThumbHex))); }
             catch { }
+            sv.Content = body;
+            Grid.SetRow(sv, 1);
 
-            var sp = new StackPanel();
-            sp.Margin = new Thickness(Pad, 4, Pad, 18);
+            var g = new Grid();
+            var r0 = new RowDefinition(); r0.Height = GridLength.Auto;
+            var r1 = new RowDefinition(); r1.Height = new GridLength(1, GridUnitType.Star);
+            g.RowDefinitions.Add(r0);
+            g.RowDefinitions.Add(r1);
+            Border head = SheetHeader(title, done);
+            Grid.SetRow(head, 0);
+            g.Children.Add(head);
+            g.Children.Add(sv);
 
-            sp.Children.Add(SectionLabel("APPEARANCE"));
-            sp.Children.Add(SettingRow("Theme", Segmented(new string[] { "Light", "Dark" },
-                cfg.Theme == "dark" ? 1 : 0, delegate(int i) { SetTheme(i == 1 ? "dark" : "light"); })));
-            sp.Children.Add(SettingRow("Dock side", Segmented(new string[] { "Left", "Right" },
-                cfg.Side == "left" ? 0 : 1, delegate(int i) { SetSide(i == 0 ? "left" : "right"); })));
+            // A sheet is modal, so it takes the header row as well: its own title and
+            // Done button stand in for the panel chrome while it is up. The dock below
+            // stays put, the way a Mac window keeps its toolbar.
+            var sheet = new Border();
+            sheet.Background = GroupedBg;      // opaque: it covers the note
+            sheet.Visibility = Visibility.Collapsed;
+            sheet.Child = g;
+            Grid.SetRow(sheet, 0);
+            Grid.SetRowSpan(sheet, 2);
+            return sheet;
+        }
 
-            sp.Children.Add(SectionLabel("BEHAVIOUR"));
-            tabSwitch = Switch(cfg.ShowTab, delegate(bool v) { SetShowTab(v); });
-            sp.Children.Add(SettingRow("Show edge tab", tabSwitch));
-            sp.Children.Add(SettingRow("Open on hover", Switch(cfg.HoverOpen,
-                delegate(bool v) { cfg.HoverOpen = v; cfg.Save(); })));
-            sp.Children.Add(SettingRow("Keep panel open", Switch(cfg.Pinned,
-                delegate(bool v) { cfg.Pinned = v; cfg.Save(); UpdatePinVisual(); })));
-            sp.Children.Add(SettingRow("Start with Windows", Switch(IsStartupOn(),
-                delegate(bool v) { SetStartup(v); })));
+        // Title on the left, Done on the right, hairline underneath - how a Mac sheet or
+        // an iOS modal is framed.
+        Border SheetHeader(string title, Action done)
+        {
+            var g = new Grid();
+            var c0 = new ColumnDefinition(); c0.Width = new GridLength(1, GridUnitType.Star);
+            var c1 = new ColumnDefinition(); c1.Width = GridLength.Auto;
+            g.ColumnDefinitions.Add(c0);
+            g.ColumnDefinitions.Add(c1);
 
-            sp.Children.Add(SectionLabel("NOTES"));
-            sp.Children.Add(ActionRow("Open notes folder", delegate
-            {
-                try { System.Diagnostics.Process.Start("explorer.exe", "\"" + cfg.ResolvedNotesDir() + "\""); }
-                catch { }
-            }));
-            sp.Children.Add(ActionRow("Keyboard shortcuts", delegate { ShowShortcuts(); }));
-            sp.Children.Add(ActionRow("Quit NoteDock", delegate { ExitApp(); }));
+            var t = new TextBlock();
+            t.Text = title;
+            t.FontFamily = UiFont;
+            t.FontSize = 14;
+            t.FontWeight = FontWeights.SemiBold;
+            t.Foreground = Ink;
+            t.VerticalAlignment = VerticalAlignment.Center;
+            Grid.SetColumn(t, 0);
+            g.Children.Add(t);
 
-            sv.Content = sp;
-            settingsSheet.Child = sv;
-            Grid.SetRow(settingsSheet, 1);
-            content.Children.Add(settingsSheet);
+            Border d = TextButton("Done", done);
+            d.VerticalAlignment = VerticalAlignment.Center;
+            d.Margin = new Thickness(0, 0, -6, 0);
+            Grid.SetColumn(d, 1);
+            g.Children.Add(d);
+
+            var wrap = new Border();
+            wrap.BorderBrush = Divider;
+            wrap.BorderThickness = new Thickness(0, 0, 0, 1);
+            wrap.Padding = new Thickness(Pad, 9, Pad, 9);
+            wrap.Child = g;
+            return wrap;
         }
 
         void ToggleSettings()
         {
             settingsOpen = !settingsOpen;
             HideSlash();
+            if (shortcutsOpen) ToggleShortcuts();
             if (settingsSheet != null)
                 settingsSheet.Visibility = settingsOpen ? Visibility.Visible : Visibility.Collapsed;
             if (!settingsOpen) UpdateHints();
             else hint.Visibility = Visibility.Collapsed;
         }
 
+        void ToggleShortcuts()
+        {
+            shortcutsOpen = !shortcutsOpen;
+            if (shortcutsSheet != null)
+                shortcutsSheet.Visibility = shortcutsOpen ? Visibility.Visible : Visibility.Collapsed;
+        }
+
+        // Apple stopped shouting in capitals years ago: a group header is sentence case,
+        // secondary, and sits just above the card it names.
         TextBlock SectionLabel(string s)
         {
             var t = new TextBlock();
             t.Text = s;
             t.FontFamily = UiFont;
-            t.FontSize = 10;
+            t.FontSize = 11.5;
             t.FontWeight = FontWeights.SemiBold;
-            t.Foreground = Ink40;
-            t.Margin = new Thickness(0, 16, 0, 4);
+            t.Foreground = Ink60;
+            t.Margin = new Thickness(4, 18, 0, 6);
             return t;
+        }
+
+        // A grouped card: rounded, raised one shade off the page, rows inset inside it,
+        // and a hairline between them that starts where the labels start. The rows keep
+        // their own rounded corners because a Border does not clip to its radius - an
+        // inset highlight is what System Settings draws anyway.
+        Border Card(FrameworkElement[] rows)
+        {
+            var sp = new StackPanel();
+            for (int i = 0; i < rows.Length; i++)
+            {
+                if (i > 0)
+                {
+                    var line = new Border();
+                    line.Height = 1;
+                    line.Background = Divider;
+                    line.Margin = new Thickness(10, 0, 4, 0);
+                    sp.Children.Add(line);
+                }
+                sp.Children.Add(rows[i]);
+            }
+            var card = new Border();
+            card.Background = CardBg;
+            card.CornerRadius = new CornerRadius(10);
+            card.Padding = new Thickness(4);
+            card.Child = sp;
+            return card;
         }
 
         FrameworkElement SettingRow(string label, UIElement control)
         {
             var g = new Grid();
-            g.Margin = new Thickness(0, 6, 0, 6);
+            g.Height = 38;                  // list rows are one fixed height throughout
             var c0 = new ColumnDefinition(); c0.Width = new GridLength(1, GridUnitType.Star);
             var c1 = new ColumnDefinition(); c1.Width = GridLength.Auto;
             g.ColumnDefinitions.Add(c0);
@@ -751,11 +964,16 @@ namespace NoteDock
             t.FontSize = 12.5;
             t.Foreground = Ink;
             t.VerticalAlignment = VerticalAlignment.Center;
+            t.Margin = new Thickness(10, 0, 8, 0);
             Grid.SetColumn(t, 0);
             g.Children.Add(t);
 
             var fe = control as FrameworkElement;
-            if (fe != null) fe.VerticalAlignment = VerticalAlignment.Center;
+            if (fe != null)
+            {
+                fe.VerticalAlignment = VerticalAlignment.Center;
+                fe.Margin = new Thickness(0, 0, 6, 0);
+            }
             Grid.SetColumn(control, 1);
             g.Children.Add(control);
             return g;
@@ -777,10 +995,12 @@ namespace NoteDock
             bool state = on;
             Action paint = delegate
             {
-                track.Background = state ? Accent : (DarkChrome ? Frz("#2EFFFFFF") : Frz("#24000000"));
+                // Off is Apple's own switch track, #39393D dark and #E9E9EA light. On is
+                // the accent, and the knob is white either way.
+                track.Background = state ? Accent : (DarkChrome ? Frz("#39393D") : Frz("#E9E9EA"));
                 knob.HorizontalAlignment = state ? HorizontalAlignment.Right : HorizontalAlignment.Left;
                 knob.Margin = state ? new Thickness(0, 0, 3, 0) : new Thickness(3, 0, 0, 0);
-                knob.Background = state ? SelInk : Frz("#FFFFFFFF");
+                knob.Background = OnAccent;
             };
             paint();
             track.MouseLeftButtonUp += delegate { state = !state; paint(); changed(state); };
@@ -797,7 +1017,9 @@ namespace NoteDock
             if (set != null) set(on);
         }
 
-        StackPanel Segmented(string[] labels, int sel, Action<int> pick)
+        // One recessed track with equal segments sitting inside it and the selected one
+        // lifted out in the accent colour: an Apple segmented control, not two buttons.
+        Border Segmented(string[] labels, int sel, Action<int> pick)
         {
             var sp = new StackPanel();
             sp.Orientation = Orientation.Horizontal;
@@ -810,13 +1032,14 @@ namespace NoteDock
                 int me = i;
                 var b = new Border();
                 b.CornerRadius = new CornerRadius(6);
-                b.Padding = new Thickness(11, 4, 11, 4);
-                b.Margin = new Thickness(i == 0 ? 0 : 6, 0, 0, 0);
+                b.Padding = new Thickness(10, 3, 10, 4);
+                b.MinWidth = 60;               // Apple keeps the segments the same width
                 b.Cursor = Cursors.Hand;
                 var t = new TextBlock();
                 t.Text = labels[i];
                 t.FontFamily = UiFont;
                 t.FontSize = 12;
+                t.HorizontalAlignment = HorizontalAlignment.Center;
                 b.Child = t;
                 b.MouseLeftButtonUp += delegate { cur = me; paint(); pick(me); };
                 cells.Add(b);
@@ -827,27 +1050,129 @@ namespace NoteDock
                 for (int i = 0; i < cells.Count; i++)
                 {
                     bool on = (i == cur);
-                    cells[i].Background = on ? Accent : (DarkChrome ? Frz("#1AFFFFFF") : Frz("#0F000000"));
-                    ((TextBlock)cells[i].Child).Foreground = on ? SelInk : Ink60;
+                    cells[i].Background = on ? Accent : Brushes.Transparent;
+                    ((TextBlock)cells[i].Child).Foreground = on ? OnAccent : Ink;
                 }
             };
             paint();
-            return sp;
+
+            var track = new Border();
+            track.CornerRadius = new CornerRadius(8);
+            track.Padding = new Thickness(2);
+            track.Background = DarkChrome ? Frz("#3D767680") : Frz("#1F767680");   // tertiarySystemFill
+            track.Child = sp;
+            return track;
         }
 
-        FrameworkElement ActionRow(string label, Action a)
+        FrameworkElement ActionRow(string label, Action a) { return ActionRow(label, a, false, true); }
+
+        // A row in a grouped card: label on the left, a disclosure chevron on the right if
+        // it leads somewhere, and Apple's red on the one that throws work away.
+        FrameworkElement ActionRow(string label, Action a, bool danger, bool chevron)
+        {
+            var g = new Grid();
+            g.Height = 38;
+            var c0 = new ColumnDefinition(); c0.Width = new GridLength(1, GridUnitType.Star);
+            var c1 = new ColumnDefinition(); c1.Width = GridLength.Auto;
+            g.ColumnDefinitions.Add(c0);
+            g.ColumnDefinitions.Add(c1);
+
+            var t = new TextBlock();
+            t.Text = label;
+            t.FontFamily = UiFont;
+            t.FontSize = 12.5;
+            t.Foreground = danger ? Danger : Ink;
+            t.VerticalAlignment = VerticalAlignment.Center;
+            t.Margin = new Thickness(10, 0, 8, 0);
+            Grid.SetColumn(t, 0);
+            g.Children.Add(t);
+
+            if (chevron)
+            {
+                var ch = new TextBlock();
+                ch.Text = ((char)0xE76C).ToString();   // chevron right
+                ch.FontFamily = IconFont;
+                ch.FontSize = 10;
+                ch.Foreground = Ink40;
+                ch.VerticalAlignment = VerticalAlignment.Center;
+                ch.Margin = new Thickness(0, 0, 9, 0);
+                Grid.SetColumn(ch, 1);
+                g.Children.Add(ch);
+            }
+
+            var b = new Border();
+            b.CornerRadius = new CornerRadius(7);
+            b.Background = Brushes.Transparent;
+            b.Cursor = Cursors.Hand;
+            b.Child = g;
+            b.MouseEnter += delegate { b.Background = Hover; };
+            b.MouseLeave += delegate { b.Background = Brushes.Transparent; };
+            b.MouseLeftButtonUp += delegate { a(); };
+            return b;
+        }
+
+        // Label on the left, the keys as separate caps on the right.
+        FrameworkElement KeyRow(string label, string keys)
+        {
+            var g = new Grid();
+            g.Height = 34;
+            var c0 = new ColumnDefinition(); c0.Width = new GridLength(1, GridUnitType.Star);
+            var c1 = new ColumnDefinition(); c1.Width = GridLength.Auto;
+            g.ColumnDefinitions.Add(c0);
+            g.ColumnDefinitions.Add(c1);
+
+            var t = new TextBlock();
+            t.Text = label;
+            t.FontFamily = UiFont;
+            t.FontSize = 12.5;
+            t.Foreground = Ink;
+            t.VerticalAlignment = VerticalAlignment.Center;
+            t.TextTrimming = TextTrimming.CharacterEllipsis;
+            t.Margin = new Thickness(10, 0, 8, 0);
+            Grid.SetColumn(t, 0);
+            g.Children.Add(t);
+
+            var caps = new StackPanel();
+            caps.Orientation = Orientation.Horizontal;
+            caps.VerticalAlignment = VerticalAlignment.Center;
+            caps.Margin = new Thickness(0, 0, 6, 0);
+            foreach (string k in keys.Split(' '))
+            {
+                var cap = new Border();
+                cap.Background = DarkChrome ? Frz("#3D767680") : Frz("#1F767680");
+                cap.CornerRadius = new CornerRadius(5);
+                cap.Padding = new Thickness(6, 1, 6, 2);
+                cap.Margin = new Thickness(4, 0, 0, 0);
+                cap.MinWidth = 22;
+                var kt = new TextBlock();
+                kt.Text = k;
+                kt.FontFamily = UiFont;
+                kt.FontSize = 11;
+                kt.FontWeight = FontWeights.SemiBold;
+                kt.Foreground = Ink60;
+                kt.HorizontalAlignment = HorizontalAlignment.Center;
+                cap.Child = kt;
+                caps.Children.Add(cap);
+            }
+            Grid.SetColumn(caps, 1);
+            g.Children.Add(caps);
+            return g;
+        }
+
+        // A borderless blue text button - what Apple puts in a sheet for Done or Cancel.
+        Border TextButton(string label, Action a)
         {
             var b = new Border();
             b.CornerRadius = new CornerRadius(6);
-            b.Padding = new Thickness(8, 9, 8, 9);
-            b.Margin = new Thickness(-8, 1, -8, 1);
+            b.Padding = new Thickness(9, 3, 9, 4);
             b.Background = Brushes.Transparent;
             b.Cursor = Cursors.Hand;
             var t = new TextBlock();
             t.Text = label;
             t.FontFamily = UiFont;
             t.FontSize = 12.5;
-            t.Foreground = Ink;
+            t.FontWeight = FontWeights.SemiBold;
+            t.Foreground = Accent;
             b.Child = t;
             b.MouseEnter += delegate { b.Background = Hover; };
             b.MouseLeave += delegate { b.Background = Brushes.Transparent; };
@@ -1084,20 +1409,22 @@ namespace NoteDock
             if (p == null) return;
             string tag = ParaTag(p);
             string t = body ?? "";
-            double size = TagSize(tag), top = 0;
+            // One paragraph per line, so the gap under a line IS its leading. Apple sets
+            // body text loose - about one and a half - and gives a heading air both sides.
+            double size = TagSize(tag), top = 0, bot = 3;
             FontWeight w = FontWeights.Normal;
             Brush fg = Ink;
 
-            if (tag == "# ")        { w = FontWeights.Bold;     top = 12; }
-            else if (tag == "## ")  { w = FontWeights.SemiBold; top = 10; }
-            else if (tag == "### ") { w = FontWeights.SemiBold; top = 8; }
+            if (tag == "# ")        { w = FontWeights.Bold;     top = 14; bot = 5; }
+            else if (tag == "## ")  { w = FontWeights.SemiBold; top = 12; bot = 4; }
+            else if (tag == "### ") { w = FontWeights.SemiBold; top = 10; bot = 4; }
             else if (IsDone(t))     { fg = Ink40; }
 
             // Only touch what actually changed - every set is an undo unit.
             if (p.FontSize != size) p.FontSize = size;
             if (p.FontWeight != w) p.FontWeight = w;
             if (!ReferenceEquals(p.Foreground, fg)) p.Foreground = fg;
-            var m = new Thickness(0, top, 0, 0);
+            var m = new Thickness(0, top, 0, bot);
             if (p.Margin != m) p.Margin = m;
         }
 
@@ -1989,9 +2316,9 @@ namespace NoteDock
 
         void SetHoverLabel(string s)
         {
-            if (string.IsNullOrEmpty(s)) { hoverLabel.Opacity = 0; return; }
+            if (string.IsNullOrEmpty(s)) { hoverBubble.Opacity = 0; return; }
             hoverLabel.Text = s;
-            hoverLabel.Opacity = 1;
+            hoverBubble.Opacity = 1;
         }
 
         // ------------------------------------------------------------- behaviour
@@ -2192,7 +2519,15 @@ namespace NoteDock
             bool ctrl  = (Keyboard.Modifiers & ModifierKeys.Control) == ModifierKeys.Control;
             bool alt   = (Keyboard.Modifiers & ModifierKeys.Alt) == ModifierKeys.Alt;
             bool shift = (Keyboard.Modifiers & ModifierKeys.Shift) == ModifierKeys.Shift;
-            if (e.Key == Key.Escape) { Collapse(); e.Handled = true; return; }
+            // Esc peels one layer at a time, the way a stack of Mac sheets does.
+            if (e.Key == Key.Escape)
+            {
+                if (shortcutsOpen) ToggleShortcuts();
+                else if (settingsOpen) ToggleSettings();
+                else Collapse();
+                e.Handled = true;
+                return;
+            }
             if (e.Key == Key.F2 && !ctrl && !alt) { FocusTitle(); e.Handled = true; return; }
             // Ctrl+Alt must fall through: it is our global hotkey, and on many keyboard
             // layouts AltGr reports as Ctrl+Alt while typing @, €, etc.
@@ -2226,19 +2561,45 @@ namespace NoteDock
         }
 
         // ---- slash commands --------------------------------------------------
-        // name, label, snippet ("@date"/"@time" are resolved when inserted)
-        // name, label, snippet, icon  ("#" prefix on the icon means plain text, not a glyph)
+        // name, label, snippet, icon, aliases
+        //   snippet: "@date", "@todo" and friends are resolved when inserted; "@h1".."@h3"
+        //            and "@text" retag the whole line instead of inserting anything.
+        //   icon:    a "#" prefix means plain text, not a glyph.
+        //   aliases: optional, space separated - extra names the filter also matches.
         static readonly string[][] SlashCmds = new string[][]
         {
+            new string[] { "text",    "Text",         "@text",    "#P",  "p paragraph body normal" },
             new string[] { "todo",    "To-do",        "@todo",    ((char)0xE739).ToString() },
             new string[] { "bullet",  "Bullet",       "@bullet",  ((char)0xE8FD).ToString() },
-            new string[] { "h1",      "Heading 1",    "# ",       "#H1" },
-            new string[] { "h2",      "Heading 2",    "## ",      "#H2" },
-            new string[] { "h3",      "Heading 3",    "### ",     "#H3" },
+            new string[] { "h1",      "Heading 1",    "@h1",      "#H1", "heading1" },
+            new string[] { "h2",      "Heading 2",    "@h2",      "#H2", "heading2" },
+            new string[] { "h3",      "Heading 3",    "@h3",      "#H3", "heading3" },
             new string[] { "divider", "Divider",      "@divider", ((char)0xE738).ToString() },
             new string[] { "date",    "Today's date", "@date",    ((char)0xE787).ToString() },
             new string[] { "time",    "Current time", "@time",    ((char)0xE823).ToString() },
         };
+
+        // The heading marker a command sets, or null if the command inserts text instead.
+        // "" is a real answer here - it is the line going back to an ordinary paragraph.
+        static string TagSnippet(string snip)
+        {
+            if (snip == "@h1")   return "# ";
+            if (snip == "@h2")   return "## ";
+            if (snip == "@h3")   return "### ";
+            if (snip == "@text") return "";
+            return null;
+        }
+
+        // A command matches on its own name or on any of its aliases, so "/p" finds Text
+        // for anyone who thinks in HTML tags, and "/heading2" finds h2.
+        static bool SlashMatch(string[] cmd, string q)
+        {
+            if (cmd[0].StartsWith(q)) return true;
+            if (cmd.Length < 5) return false;
+            foreach (string a in cmd[4].Split(' '))
+                if (a.Length > 0 && a.StartsWith(q)) return true;
+            return false;
+        }
 
         // Open the menu when the caret sits just after a "/" that begins a word.
         void UpdateSlash()
@@ -2270,7 +2631,7 @@ namespace NoteDock
         {
             slashVisible.Clear();
             for (int i = 0; i < SlashCmds.Length; i++)
-                if (SlashCmds[i][0].StartsWith(q)) slashVisible.Add(i);
+                if (SlashMatch(SlashCmds[i], q)) slashVisible.Add(i);
             if (slashVisible.Count == 0) { HideSlash(); return; }
             if (slashSel >= slashVisible.Count) slashSel = 0;
 
@@ -2346,6 +2707,9 @@ namespace NoteDock
                 Grid.SetColumn(badge, 2);
                 g.Children.Add(badge);
 
+                // PaintSlash recolours every part of a row when it highlights it, so hand
+                // it the pieces instead of making it dig through the visual tree.
+                row.Tag = new FrameworkElement[] { tile, ic, lbl, badge, bt };
                 row.Child = g;
                 row.MouseEnter += delegate { slashSel = me; PaintSlash(); };
                 row.MouseLeftButtonUp += delegate { ApplySlash(me); };
@@ -2356,15 +2720,26 @@ namespace NoteDock
             slashPopup.IsOpen = true;
         }
 
+        // macOS fills the highlighted menu row with the accent colour and turns
+        // everything standing on it white. Each part carries its own brush, so each part
+        // has to be told - a blue row with grey text on it looks broken.
         void PaintSlash()
         {
             for (int k = 0; k < slashList.Children.Count; k++)
             {
                 var b = slashList.Children[k] as Border;
                 if (b == null) continue;
-                b.Background = (k == slashSel)
-                    ? (DarkChrome ? Frz("#24FFFFFF") : Frz("#17000000"))
-                    : Brushes.Transparent;
+                bool on = (k == slashSel);
+                b.Background = on ? Accent : Brushes.Transparent;
+
+                var parts = b.Tag as FrameworkElement[];
+                if (parts == null) continue;
+                ((Border)parts[0]).Background    = on ? OnAccentBg : AddBg;
+                ((Border)parts[0]).BorderBrush   = on ? OnAccentBd : AddBd;
+                ((TextBlock)parts[1]).Foreground = on ? OnAccent   : Ink60;
+                ((TextBlock)parts[2]).Foreground = on ? OnAccent   : Ink;
+                ((Border)parts[3]).Background    = on ? OnAccentBg : AddBg;
+                ((TextBlock)parts[4]).Foreground = on ? OnAccent70 : Ink40;
             }
         }
 
@@ -2398,11 +2773,6 @@ namespace NoteDock
         {
             if (k < 0 || k >= slashVisible.Count) { HideSlash(); return; }
             string snip = SlashCmds[slashVisible[k]][2];
-            if (snip == "@date") snip = DateTime.Now.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
-            else if (snip == "@time") snip = DateTime.Now.ToString("HH:mm", CultureInfo.InvariantCulture);
-            else if (snip == "@todo") snip = BoxOpen;
-            else if (snip == "@bullet") snip = BulletMark;
-            else if (snip == "@divider") snip = DividerStr;
 
             TextPointer cp = editor.CaretPosition;
             Paragraph p = (cp == null) ? null : cp.Paragraph;
@@ -2411,9 +2781,27 @@ namespace NoteDock
             int caret = new TextRange(p.ContentStart, cp).Text.Length;
             if (slashStart > t.Length || caret > t.Length || caret < slashStart) { HideSlash(); return; }
 
-            string nt = t.Substring(0, slashStart) + snip + t.Substring(caret);
-            ReplaceParagraph(p, ParaTag(p), nt, slashStart + snip.Length);
-            AutoFormat(p);        // "# " from /h1 becomes a real heading straight away
+            string tag = TagSnippet(snip);
+            if (tag != null)
+            {
+                // Retag the line instead of typing a marker into it. Going in as text and
+                // letting AutoFormat catch it only ever worked on a line with no tag yet,
+                // so a heading could be set once and never changed or cleared again.
+                string body = t.Substring(0, slashStart) + t.Substring(caret);
+                ReplaceParagraph(p, tag, body, slashStart);
+            }
+            else
+            {
+                if (snip == "@date") snip = DateTime.Now.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
+                else if (snip == "@time") snip = DateTime.Now.ToString("HH:mm", CultureInfo.InvariantCulture);
+                else if (snip == "@todo") snip = BoxOpen;
+                else if (snip == "@bullet") snip = BulletMark;
+                else if (snip == "@divider") snip = DividerStr;
+
+                string nt = t.Substring(0, slashStart) + snip + t.Substring(caret);
+                ReplaceParagraph(p, ParaTag(p), nt, slashStart + snip.Length);
+                AutoFormat(p);
+            }
             HideSlash();
             if (current != null) { current.Text = EditorText(); QueueSave(); }
         }
@@ -2476,12 +2864,11 @@ namespace NoteDock
         {
             var menu = new WF.ContextMenuStrip();
             menu.ShowImageMargin = false;
-            if (DarkChrome)
-            {
-                menu.BackColor = D.Color.FromArgb(38, 38, 40);
-                menu.ForeColor = D.Color.FromArgb(240, 240, 242);
-                menu.Renderer = new WF.ToolStripProfessionalRenderer(new DarkColors());
-            }
+            // systemGray5 on dark, plain white paper on light, and in both the hovered
+            // row is filled with systemBlue - the same as a menu on the Mac.
+            menu.BackColor = DarkChrome ? D.Color.FromArgb(44, 44, 46) : D.Color.White;
+            menu.ForeColor = DarkChrome ? D.Color.White : D.Color.Black;
+            menu.Renderer = new WF.ToolStripProfessionalRenderer(new AppleColors(DarkChrome));
 
             // Everything else now lives behind the gear icon in the panel itself.
             menu.Items.Add(Item("Open notes   Ctrl+Alt+N", delegate { Expand(true); }));
@@ -2493,6 +2880,19 @@ namespace NoteDock
             menu.Items.Add(new WF.ToolStripSeparator());
             menu.Items.Add(Item("Exit", delegate { ExitApp(); }));
 
+            // WinForms fills the hovered row but leaves the text as it was, which on the
+            // blue reads as black on blue in light mode. Flip it by hand.
+            D.Color idle = menu.ForeColor;
+            foreach (WF.ToolStripItem it in menu.Items)
+            {
+                WF.ToolStripMenuItem row = it as WF.ToolStripMenuItem;
+                if (row == null) continue;
+                WF.ToolStripMenuItem mi = row;
+                mi.ForeColor = idle;
+                mi.MouseEnter += delegate { mi.ForeColor = D.Color.White; };
+                mi.MouseLeave += delegate { mi.ForeColor = idle; };
+            }
+
             var old = tray.ContextMenuStrip;
             tray.ContextMenuStrip = menu;
             if (old != null) old.Dispose();
@@ -2501,42 +2901,28 @@ namespace NoteDock
         void SetTheme(string theme)
         {
             if (cfg.Theme == theme) return;
-            SaveCurrent(false);
             cfg.Theme = theme;
             cfg.Save();
+            Retheme();
+        }
+
+        // Rebuild everything that carries a colour. Separate from SetTheme because
+        // following Windows means rethemeing with the setting itself unchanged.
+        void Retheme()
+        {
+            SaveCurrent(false);
             ApplyTheme();
-            glassOn = Native.ApplyGlass(hwnd, DarkChrome);
+            acrylicOk = Native.ApplyGlass(hwnd, DarkChrome);
+            glassOn = GlassNow();
             Note keep = current;
             current = null;
             BuildUi();
             BuildDock();
             SelectNote(keep != null ? keep : (notes.Count > 0 ? notes[0] : null), false);
             if (settingsOpen && settingsSheet != null) settingsSheet.Visibility = Visibility.Visible;
+            if (shortcutsOpen && shortcutsSheet != null) shortcutsSheet.Visibility = Visibility.Visible;
             SetShape(expanded);
             BuildTrayMenu();
-        }
-
-        static void ShowShortcuts()
-        {
-            string s =
-                "GLOBAL\r\n" +
-                "  Ctrl+Alt+N             Open / close NoteDock\r\n" +
-                "  Ctrl+Alt+Shift+N       New note from anywhere\r\n" +
-                "  Ctrl+Alt+H             Hide / show the edge tab\r\n" +
-                "\r\nIN THE PANEL\r\n" +
-                "  Esc  /  Ctrl+W         Close\r\n" +
-                "  Ctrl+N                 New note\r\n" +
-                "  Ctrl+D                 Delete note (recoverable in _trash)\r\n" +
-                "  F2  /  Ctrl+R          Rename - jumps to the title field\r\n" +
-                "  Ctrl+S                 Save now\r\n" +
-                "  Ctrl+P                 Pin / unpin\r\n" +
-                "  Ctrl+Tab               Next note\r\n" +
-                "  Ctrl+Shift+Tab         Previous note\r\n" +
-                "  Ctrl+PageDown / PageUp Next / previous note\r\n" +
-                "  Ctrl+1 ... Ctrl+9      Jump to note by dock position\r\n" +
-                "  Ctrl+Shift+Left/Right  Move note along the dock\r\n" +
-                "  Enter (in title)       Commit rename, back to the note\r\n";
-            MessageBox.Show(s, "NoteDock keyboard shortcuts");
         }
 
         static WF.ToolStripMenuItem Item(string text, Action a)
@@ -2546,23 +2932,30 @@ namespace NoteDock
             return mi;
         }
 
-        class DarkColors : WF.ProfessionalColorTable
+        // The sheet is systemGray5 in dark and white in light, the hovered row is
+        // systemBlue, and the hairlines are opaqueSeparator.
+        class AppleColors : WF.ProfessionalColorTable
         {
-            static readonly D.Color Bg = D.Color.FromArgb(38, 38, 40);
-            static readonly D.Color Hi = D.Color.FromArgb(64, 64, 68);
+            readonly bool dark;
+            public AppleColors(bool isDark) { dark = isDark; }
+
+            D.Color Bg   { get { return dark ? D.Color.FromArgb(44, 44, 46) : D.Color.White; } }
+            D.Color Hi   { get { return dark ? D.Color.FromArgb(10, 132, 255) : D.Color.FromArgb(0, 122, 255); } }
+            D.Color Line { get { return dark ? D.Color.FromArgb(56, 56, 58) : D.Color.FromArgb(198, 198, 200); } }
+
             public override D.Color MenuItemSelected { get { return Hi; } }
             public override D.Color MenuItemSelectedGradientBegin { get { return Hi; } }
             public override D.Color MenuItemSelectedGradientEnd { get { return Hi; } }
             public override D.Color MenuItemBorder { get { return Hi; } }
-            public override D.Color MenuBorder { get { return D.Color.FromArgb(70, 70, 74); } }
+            public override D.Color MenuBorder { get { return Line; } }
             public override D.Color ToolStripDropDownBackground { get { return Bg; } }
             public override D.Color ImageMarginGradientBegin { get { return Bg; } }
             public override D.Color ImageMarginGradientMiddle { get { return Bg; } }
             public override D.Color ImageMarginGradientEnd { get { return Bg; } }
-            public override D.Color SeparatorDark { get { return D.Color.FromArgb(64, 64, 68); } }
+            public override D.Color SeparatorDark { get { return Line; } }
             public override D.Color SeparatorLight { get { return Bg; } }
-            public override D.Color CheckBackground { get { return D.Color.FromArgb(10, 132, 255); } }
-            public override D.Color CheckSelectedBackground { get { return D.Color.FromArgb(10, 132, 255); } }
+            public override D.Color CheckBackground { get { return Hi; } }
+            public override D.Color CheckSelectedBackground { get { return Hi; } }
         }
 
         void SetSide(string side)
@@ -2577,6 +2970,7 @@ namespace NoteDock
             BuildDock();
             SelectNote(keep != null ? keep : (notes.Count > 0 ? notes[0] : null), false);
             if (settingsOpen && settingsSheet != null) settingsSheet.Visibility = Visibility.Visible;
+            if (shortcutsOpen && shortcutsSheet != null) shortcutsSheet.Visibility = Visibility.Visible;
             Reposition();
         }
 
@@ -2635,6 +3029,22 @@ namespace NoteDock
                 else Toggle(true);
                 handled = true;
             }
+
+            // Windows announces a light/dark switch as a settings broadcast. Follow it
+            // live, with nothing to restart: the appearance may have to change (theme is
+            // system), and either way the acrylic tint just flipped, which is what
+            // decides whether the glass is usable at all. Rebuilding the whole tree from
+            // inside the hook would re-enter the message loop, so hand it to the
+            // dispatcher instead.
+            if (msg == 0x001A && cfg != null)   // WM_SETTINGCHANGE
+            {
+                string what = null;
+                try { if (lp != IntPtr.Zero) what = Marshal.PtrToStringUni(lp); }
+                catch { }
+                if (what == "ImmersiveColorSet" &&
+                    (WantDark() != DarkChrome || GlassNow() != glassOn))
+                    Dispatcher.BeginInvoke((Action)delegate { Retheme(); });
+            }
             return IntPtr.Zero;
         }
 
@@ -2647,9 +3057,9 @@ namespace NoteDock
             {
                 g.SmoothingMode = D.Drawing2D.SmoothingMode.AntiAlias;
                 g.Clear(D.Color.Transparent);
-                // Mid-graphite page with white rules: legible on both light and dark taskbars.
+                // systemGray page with white rules: legible on both light and dark taskbars.
                 using (var path = RoundRect(new D.RectangleF(6.5f, 4.5f, 19f, 23f), 5f))
-                using (var b = new D.SolidBrush(D.Color.FromArgb(255, 110, 115, 123)))
+                using (var b = new D.SolidBrush(D.Color.FromArgb(255, 142, 142, 147)))
                     g.FillPath(b, path);
                 using (var p = new D.Pen(D.Color.FromArgb(255, 255, 255, 255), 2.2f))
                 {
@@ -2737,6 +3147,36 @@ namespace NoteDock
                 SetWindowLong(h, GWL_EXSTYLE, ex | WS_EX_TOOLWINDOW);
             }
             catch { }
+        }
+
+        const string Personalize =
+            @"HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize";
+
+        static int Pref(string name, int fallback)
+        {
+            try
+            {
+                object v = Microsoft.Win32.Registry.GetValue(Personalize, name, fallback);
+                return (v == null) ? fallback : Convert.ToInt32(v);
+            }
+            catch { return fallback; }
+        }
+
+        // The acrylic backdrop is not ours to colour. Its tint comes from the SYSTEM
+        // light/dark setting rather than the app's, and with transparency effects switched
+        // off it collapses to a flat fill in that same system colour. Either way a light
+        // panel floated on a dark backdrop composites out grey - 87% white over #202020 is
+        // #DEDEDE - and DwmSetWindowAttribute reports success regardless, so the only way
+        // to know is to ask Windows what it intends to do. When it disagrees with us, use
+        // the opaque brush instead: a solid Apple white beats a translucent grey.
+        // What Windows itself is set to. "Apps" rather than "System": that is the one
+        // governing application chrome, which is what NoteDock is.
+        public static bool SystemDark() { return Pref("AppsUseLightTheme", 1) == 0; }
+
+        public static bool GlassUsable(bool darkChrome)
+        {
+            if (Pref("EnableTransparency", 1) == 0) return false;
+            return SystemDark() == darkChrome;
         }
 
         // Windows 11: dark titlebar + rounded corners + acrylic backdrop.
