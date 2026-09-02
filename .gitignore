@@ -5,4 +5,5 @@ NoteDock.exe
 
 # Local runtime state
 notedock.ini
+notedock-crash.log
 .ndwrite

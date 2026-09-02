@@ -137,6 +137,12 @@ Continuous, and deliberately paranoid:
 - 250 ms after you stop typing
 - **and** at least every 1.5 s while you keep typing — a pure debounce never fires during a long burst
 - and again when the panel closes, loses focus, or quits
+- **and once more on the way down if it ever crashes**, before the process goes — the
+  stack lands in `notedock-crash.log` next to the executable
+
+A crash still ends the process and still reports itself to Windows, deliberately: an app
+that limps on quietly in a half-broken state is how a bug hides for two releases. It just
+does not take your writing with it.
 
 Deleting moves the file to a `_trash` subfolder. Nothing is ever destroyed.
 

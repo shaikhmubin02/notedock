@@ -395,6 +395,12 @@ namespace NoteDock
             cfg = Config.Load();
             ApplyTheme();
 
+            // Registered before the UI exists: from here on, nothing that goes wrong can
+            // take the note with it.
+            if (Application.Current != null)
+                Application.Current.DispatcherUnhandledException += OnFatal;
+            AppDomain.CurrentDomain.UnhandledException += OnFatalThread;
+
             WindowStyle         = WindowStyle.None;
             ResizeMode          = ResizeMode.NoResize;
             ShowInTaskbar       = false;
@@ -1881,6 +1887,46 @@ namespace NoteDock
         static bool Same(string a, string b)
         {
             return string.Equals(a, b, StringComparison.OrdinalIgnoreCase);
+        }
+
+        // Last resort, on the way down. It deliberately does NOT mark the exception
+        // handled: an app that carries on quietly in a half-broken state is how a bug
+        // hides for two releases, and the Event Log entry is what makes it findable. So
+        // the process still dies and still reports - it just does not take your writing
+        // with it, and it leaves the stack somewhere readable without Event Viewer.
+        void OnFatal(object sender, DispatcherUnhandledExceptionEventArgs e)
+        {
+            Rescue(e == null ? null : e.Exception);
+        }
+
+        void OnFatalThread(object sender, UnhandledExceptionEventArgs e)
+        {
+            Rescue(e == null ? null : e.ExceptionObject as Exception);
+        }
+
+        // Every step is separately guarded. This runs in a process already known to be
+        // broken, so one step failing must not stop the others: saving the text matters
+        // more than logging why, and both matter more than tidiness.
+        void Rescue(Exception ex)
+        {
+            try { if (saveTimer != null) saveTimer.Stop(); }
+            catch { }
+            // The document on screen is the freshest copy, but it may be the very thing
+            // that broke, so fall back to the last text the editor handed us.
+            try { if (current != null && editor != null) current.Text = EditorText(); }
+            catch { }
+            try { SaveCurrent(false); }
+            catch { }
+            try
+            {
+                File.AppendAllText(
+                    Path.Combine(Config.StateDir(), "notedock-crash.log"),
+                    DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture)
+                        + "  " + (ex == null ? "(no exception object)" : ex.ToString())
+                        + Environment.NewLine + Environment.NewLine,
+                    new UTF8Encoding(false));
+            }
+            catch { }
         }
 
         void SaveCurrent(bool flash)
