@@ -1620,6 +1620,12 @@ namespace NoteDock
         // line goes through EnsureRuns - every other marker in the block would keep
         // whatever formatting it landed with. Sweep the document and rebuild the drifted
         // lines only, so a settled note costs one cheap check per line and no edits.
+        //
+        // Look first, then touch. Rebuilding a paragraph's runs bumps the TextContainer's
+        // version, and every enumerator over Blocks is versioned against it - so editing
+        // inside the loop left MoveNext to throw InvalidOperationException on the way to
+        // the next line, taking the whole app down. It needed a drifted line with at least
+        // one line after it, which is exactly backspacing in the middle of a tick-box list.
         void NormalizeRuns()
         {
             TextPointer cp = editor.CaretPosition;
@@ -1628,14 +1634,19 @@ namespace NoteDock
             normalizing = true;
             try
             {
+                List<Paragraph> drifted = null;
                 foreach (Block b in editor.Document.Blocks)
                 {
                     Paragraph p = b as Paragraph;
                     if (p == null) continue;
-                    string body = ParaText(p);
-                    if (RunsOk(p, body)) continue;
-                    ReplaceParagraph(p, ParaTag(p), body, ReferenceEquals(p, cur) ? caret : -1);
+                    if (RunsOk(p, ParaText(p))) continue;
+                    if (drifted == null) drifted = new List<Paragraph>();
+                    drifted.Add(p);
                 }
+                if (drifted == null) return;      // the settled case: no edits at all
+                foreach (Paragraph p in drifted)
+                    ReplaceParagraph(p, ParaTag(p), ParaText(p),
+                                     ReferenceEquals(p, cur) ? caret : -1);
             }
             finally { normalizing = false; }
         }
