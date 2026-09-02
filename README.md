@@ -7,7 +7,7 @@ Tap, type, move away. That's the whole product.
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-black.svg)](LICENSE)
 [![Platform](https://img.shields.io/badge/platform-Windows%2010%20%2F%2011-black.svg)]()
-[![Size](https://img.shields.io/badge/binary-70%20KB-black.svg)]()
+[![Size](https://img.shields.io/badge/binary-82%20KB-black.svg)]()
 [![Dependencies](https://img.shields.io/badge/dependencies-none-black.svg)]()
 
 </div>
@@ -21,7 +21,7 @@ Tap, type, move away. That's the whole product.
 Every note app wants to be your second brain. This one wants to be a sticky note.
 
 - **Two taps of Ctrl** and it is in front of you. Nothing else on the machine uses that.
-- **70 KB.** One executable. No installer, no runtime to download, no service, no account, no network.
+- **82 KB.** One executable. No installer, no runtime to download, no service, no account, no network.
 - **Zero dependencies.** Compiles with the C# compiler that already ships inside Windows.
 - **Your notes are `.txt` files** in a normal folder. Open them in Notepad. Grep them. Sync them. Delete the app and they're still there.
 - **Asleep when closed.** 0 ms of CPU while the panel is shut.
