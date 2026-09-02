@@ -94,10 +94,12 @@ notes than fit, the extras collapse behind a `…` tile.
 
 | | |
 | --- | --- |
-| `Ctrl` `Alt` `N` | Open / close, from any app |
+| `Ctrl` `Ctrl` | **Open / close, from any app.** Tap Ctrl twice |
+| `Ctrl` `Alt` `N` | Open / close, the same thing as a chord |
 | `Ctrl` `Alt` `Shift` `N` | New note, from any app |
 | `Ctrl` `Alt` `H` | Hide / show the edge tab, from any app |
 | `Esc` / `Ctrl` `W` | Close |
+| `F11` | Full screen on / off |
 | `Ctrl` `N` | New note |
 | `Ctrl` `D` | Delete note (recoverable in `_trash`) |
 | `F2` / `Ctrl` `R` | Rename |
@@ -107,6 +109,25 @@ notes than fit, the extras collapse behind a `…` tile.
 | `Ctrl` `PageDown` / `PageUp` | Next / previous note |
 | `Ctrl` `1` … `Ctrl` `9` | Jump to note by dock position |
 | `Ctrl` `Shift` `←` / `→` | Move note along the dock |
+
+**Double-tap Ctrl** is the one worth learning: one key, hit twice, and nothing else on
+the machine uses it. A tap only counts when Ctrl goes down and comes back up with nothing
+pressed in between, so `Ctrl` `C` then `Ctrl` `V` does not open the panel. Turn it off in
+Settings if you would rather not have a keyboard hook running.
+
+The shortcut sheet in Settings lists only the shortcuts that apply to how NoteDock is set
+up right now - no edge tab shortcut when the panel is not on an edge.
+
+## Where the panel sits
+
+| | |
+| --- | --- |
+| **Edge** | A tall panel welded to the left or right screen edge, with a grip you can hover. The default. |
+| **Centre** | A 760x620 window floating in the middle of the screen. Nothing on screen when it is shut. |
+| **Full** | Fills the screen, for when the note is the task. `F11` toggles it and drops back to where you were. |
+
+Pick one under **Layout** in Settings. In every layout the writing column is capped at
+700px and centred, so a full-screen note is still a column of text and not a 1920px line.
 
 ## Saving
 
@@ -130,8 +151,10 @@ light/dark setting and switches with it, live - pick Light or Dark to pin it ins
 close NoteDock first, and delete the file to reset:
 
 ```ini
-side=right          ; right | left
+side=right          ; right | left - which edge, in the edge layout
+layout=edge         ; edge | center | full
 theme=system        ; system | light | dark - system follows Windows
+doubletap=1         ; 1 | 0 - tap Ctrl twice to open or close
 heightratio=0.72    ; open height, as a fraction of the screen
 tabheight=120       ; height of the closed tab, in pixels
 showtab=1           ; 1 | 0 - with 0 the edge tab is invisible; Ctrl+Alt+N still opens it

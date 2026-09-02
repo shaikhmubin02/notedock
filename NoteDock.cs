@@ -48,10 +48,14 @@ namespace NoteDock
     public class Config
     {
         public string Side = "right";
+        // Where the panel lives: "edge" docked to a screen edge, "center" floating in the
+        // middle of the screen, "full" filling the work area.
+        public string Layout = "edge";
         // "system" follows Windows and is the default; "light" and "dark" pin it.
         public string Theme = "system";
         public bool Pinned = false;
         public bool HoverOpen = true;
+        public bool DoubleTap = true;       // tap Ctrl twice to open or close
         public bool ShowTab = true;         // the sliver left at the screen edge
         public double HeightRatio = 0.72;   // open height, as a fraction of the screen
         public double TabHeight = 120;      // closed height, in pixels
@@ -97,10 +101,14 @@ namespace NoteDock
                     string k = line.Substring(0, i).Trim().ToLowerInvariant();
                     string v = line.Substring(i + 1).Trim();
                     if (k == "side") c.Side = (v == "left") ? "left" : "right";
+                    else if (k == "layout")
+                        c.Layout = (v == "center" || v == "centre") ? "center"
+                                 : (v == "full") ? "full" : "edge";
                     else if (k == "theme")
                         c.Theme = (v == "dark") ? "dark" : (v == "light") ? "light" : "system";
                     else if (k == "pinned") c.Pinned = (v == "1");
                     else if (k == "hoveropen") c.HoverOpen = (v != "0");
+                    else if (k == "doubletap") c.DoubleTap = (v != "0");
                     else if (k == "showtab") c.ShowTab = (v != "0");
                     else if (k == "notesdir") c.NotesDir = v;
                     else if (k == "heightratio")
@@ -134,9 +142,11 @@ namespace NoteDock
                 var sb = new StringBuilder();
                 sb.AppendLine("# NoteDock settings");
                 sb.AppendLine("side=" + Side);
+                sb.AppendLine("layout=" + Layout);
                 sb.AppendLine("theme=" + Theme);
                 sb.AppendLine("pinned=" + (Pinned ? "1" : "0"));
                 sb.AppendLine("hoveropen=" + (HoverOpen ? "1" : "0"));
+                sb.AppendLine("doubletap=" + (DoubleTap ? "1" : "0"));
                 sb.AppendLine("showtab=" + (ShowTab ? "1" : "0"));
                 sb.AppendLine("heightratio=" + HeightRatio.ToString("0.00", CultureInfo.InvariantCulture));
                 sb.AppendLine("tabheight=" + TabHeight.ToString("0", CultureInfo.InvariantCulture));
@@ -193,7 +203,10 @@ namespace NoteDock
 
     public class DockWindow : Window
     {
-        const double PanelW     = 348;   // full panel width
+        const double PanelW     = 348;   // full panel width, docked to an edge
+        const double CenterW    = 760;   // floating in the middle: width
+        const double CenterH    = 620;   // floating in the middle: height
+        const double ColumnW    = 700;   // widest a column of text is allowed to get
         const double HandleW    = 12;    // sliver that stays at the screen edge
         const double TileBase   = 34;    // dock tile size at rest
         const double TileGap    = 8;
@@ -363,6 +376,7 @@ namespace NoteDock
         double dragOriginX, dragGrabDx, dragX;
         bool expanded, suppressChange, magHot, glassOn, menuOpen, normalizing;
         bool acrylicOk;                  // the backdrop attribute was accepted at all
+        string prevLayout = "edge";      // the layout F11 drops back to
         IntPtr hwnd = IntPtr.Zero;
         IntPtr prevForeground = IntPtr.Zero;
         WF.NotifyIcon tray;
@@ -441,6 +455,7 @@ namespace NoteDock
             root.Background = PanelBrush();
             if (src != null) src.AddHook(WndProc);
 
+            if (cfg.DoubleTap) StartDoubleTap();
             Native.RegisterHotKey(hwnd, 1, Native.MOD_CONTROL | Native.MOD_ALT, 0x4E);                    // Ctrl+Alt+N
             Native.RegisterHotKey(hwnd, 2, Native.MOD_CONTROL | Native.MOD_ALT | Native.MOD_SHIFT, 0x4E); // Ctrl+Alt+Shift+N
             Native.RegisterHotKey(hwnd, 3, Native.MOD_CONTROL | Native.MOD_ALT, 0x48);                    // Ctrl+Alt+H
@@ -454,6 +469,12 @@ namespace NoteDock
         }
 
         Brush PanelBrush() { return glassOn ? PanelGlass : PanelSolid; }
+
+        // Edge is the original: a tall panel welded to the side of the screen with a grip
+        // sticking out. Centre and full are ordinary floating windows, so there is no
+        // grip, no half-open tab state, and nothing to slide in from the side.
+        bool EdgeMode { get { return cfg.Layout == "edge"; } }
+        bool FullMode { get { return cfg.Layout == "full"; } }
 
         // Will the acrylic render in a tint that suits the theme we are about to draw?
         bool GlassNow() { return acrylicOk && Native.GlassUsable(DarkChrome); }
@@ -478,28 +499,32 @@ namespace NoteDock
             shell = new Grid();
             root.Child = shell;
 
-            var cH = new ColumnDefinition(); cH.Width = new GridLength(HandleW);
+            var cH = new ColumnDefinition(); cH.Width = new GridLength(EdgeMode ? HandleW : 0);
             var cC = new ColumnDefinition(); cC.Width = new GridLength(1, GridUnitType.Star);
             if (right) { shell.ColumnDefinitions.Add(cH); shell.ColumnDefinitions.Add(cC); }
             else       { shell.ColumnDefinitions.Add(cC); shell.ColumnDefinitions.Add(cH); }
 
-            // the grip that stays visible at the screen edge
-            var handle = new Border();
-            handle.Background = Brushes.Transparent;
-            handle.Cursor = Cursors.Hand;
-            handle.ToolTip = "Hover or click to open  (Ctrl+Alt+N)";
-            var pill = new Border();
-            pill.Width = 4; pill.Height = 48;
-            pill.CornerRadius = new CornerRadius(2);
-            pill.Background = Pill;
-            pill.HorizontalAlignment = HorizontalAlignment.Center;
-            pill.VerticalAlignment = VerticalAlignment.Center;
-            handle.Child = pill;
-            handle.MouseLeftButtonUp += delegate { if (expanded) Collapse(); else Expand(true); };
-            handle.MouseEnter += delegate { pill.Background = PillHot; };
-            handle.MouseLeave += delegate { pill.Background = Pill; };
-            Grid.SetColumn(handle, right ? 0 : 1);
-            shell.Children.Add(handle);
+            // the grip that stays visible at the screen edge - edge layout only, since a
+            // floating window has no edge to grip
+            if (EdgeMode)
+            {
+                var handle = new Border();
+                handle.Background = Brushes.Transparent;
+                handle.Cursor = Cursors.Hand;
+                    handle.ToolTip = "Hover or click to open  (double-tap Ctrl)";
+                var pill = new Border();
+                pill.Width = 4; pill.Height = 48;
+                pill.CornerRadius = new CornerRadius(2);
+                pill.Background = Pill;
+                pill.HorizontalAlignment = HorizontalAlignment.Center;
+                pill.VerticalAlignment = VerticalAlignment.Center;
+                handle.Child = pill;
+                handle.MouseLeftButtonUp += delegate { if (expanded) Collapse(); else Expand(true); };
+                handle.MouseEnter += delegate { pill.Background = PillHot; };
+                handle.MouseLeave += delegate { pill.Background = Pill; };
+                Grid.SetColumn(handle, right ? 0 : 1);
+                shell.Children.Add(handle);
+            }
 
             content = new Grid();
             slide = new TranslateTransform();
@@ -622,9 +647,6 @@ namespace NoteDock
                     (ResourceDictionary)XamlReader.Parse(ScrollBarXaml.Replace("THUMBCOLOR", ThumbHex)));
             }
             catch { }
-            Grid.SetRow(editor, 1);
-            content.Children.Add(editor);
-
             hint = new TextBlock();
             hint.Text = "Start typing" + ((char)0x2026);   // the real ellipsis, per the HIG
             hint.FontFamily = UiFont;
@@ -634,8 +656,19 @@ namespace NoteDock
             hint.VerticalAlignment = VerticalAlignment.Top;
             hint.HorizontalAlignment = HorizontalAlignment.Left;
             hint.IsHitTestVisible = false;
-            Grid.SetRow(hint, 1);
-            content.Children.Add(hint);
+
+            // A note is text, and past roughly eighty characters a line is tiring to
+            // read - so the writing column is capped and, once the window is wider than
+            // the cap, centred in it. Stretch plus MaxWidth is what does the centring:
+            // below the cap the column simply fills the width, which is every edge-layout
+            // panel, so nothing there changes.
+            var page = new Grid();
+            page.MaxWidth = ColumnW;
+            page.HorizontalAlignment = HorizontalAlignment.Stretch;
+            page.Children.Add(editor);
+            page.Children.Add(hint);
+            Grid.SetRow(page, 1);
+            content.Children.Add(page);
 
             // slash-command menu ------------------------------------------------
             slashList = new StackPanel();
@@ -746,28 +779,39 @@ namespace NoteDock
             var sp = new StackPanel();
             sp.Margin = new Thickness(Pad, 0, Pad, 20);
 
+            // Dock side, the edge tab and open-on-hover are all about an edge, so they
+            // are only built when there is one. Apple hides what cannot apply rather than
+            // leaving a dead control on the screen.
             sp.Children.Add(SectionLabel("Appearance"));
-            sp.Children.Add(Card(new FrameworkElement[]
-            {
-                SettingRow("Theme", Segmented(new string[] { "Light", "Dark", "Auto" },
-                    (cfg.Theme == "light") ? 0 : (cfg.Theme == "dark") ? 1 : 2,
-                    delegate(int i) { SetTheme(i == 0 ? "light" : (i == 1) ? "dark" : "system"); })),
-                SettingRow("Dock side", Segmented(new string[] { "Left", "Right" },
-                    cfg.Side == "left" ? 0 : 1, delegate(int i) { SetSide(i == 0 ? "left" : "right"); })),
-            }));
+            var look = new List<FrameworkElement>();
+            look.Add(SettingRow("Theme", Segmented(new string[] { "Light", "Dark", "Auto" },
+                (cfg.Theme == "light") ? 0 : (cfg.Theme == "dark") ? 1 : 2,
+                delegate(int i) { SetTheme(i == 0 ? "light" : (i == 1) ? "dark" : "system"); })));
+            look.Add(SettingRow("Layout", Segmented(new string[] { "Edge", "Centre", "Full" },
+                (cfg.Layout == "center") ? 1 : (cfg.Layout == "full") ? 2 : 0,
+                delegate(int i) { SetLayout(i == 1 ? "center" : (i == 2) ? "full" : "edge"); })));
+            if (EdgeMode)
+                look.Add(SettingRow("Dock side", Segmented(new string[] { "Left", "Right" },
+                    cfg.Side == "left" ? 0 : 1, delegate(int i) { SetSide(i == 0 ? "left" : "right"); })));
+            sp.Children.Add(Card(look.ToArray()));
 
             sp.Children.Add(SectionLabel("Behaviour"));
-            tabSwitch = Switch(cfg.ShowTab, delegate(bool v) { SetShowTab(v); });
-            sp.Children.Add(Card(new FrameworkElement[]
+            var how = new List<FrameworkElement>();
+            tabSwitch = null;
+            if (EdgeMode)
             {
-                SettingRow("Show edge tab", tabSwitch),
-                SettingRow("Open on hover", Switch(cfg.HoverOpen,
-                    delegate(bool v) { cfg.HoverOpen = v; cfg.Save(); })),
-                SettingRow("Keep panel open", Switch(cfg.Pinned,
-                    delegate(bool v) { cfg.Pinned = v; cfg.Save(); UpdatePinVisual(); })),
-                SettingRow("Start with Windows", Switch(IsStartupOn(),
-                    delegate(bool v) { SetStartup(v); })),
-            }));
+                tabSwitch = Switch(cfg.ShowTab, delegate(bool v) { SetShowTab(v); });
+                how.Add(SettingRow("Show edge tab", tabSwitch));
+                how.Add(SettingRow("Open on hover", Switch(cfg.HoverOpen,
+                    delegate(bool v) { cfg.HoverOpen = v; cfg.Save(); })));
+            }
+            how.Add(SettingRow("Double-tap Ctrl to open", Switch(cfg.DoubleTap,
+                delegate(bool v) { SetDoubleTap(v); })));
+            how.Add(SettingRow("Keep panel open", Switch(cfg.Pinned,
+                delegate(bool v) { cfg.Pinned = v; cfg.Save(); UpdatePinVisual(); })));
+            how.Add(SettingRow("Start with Windows", Switch(IsStartupOn(),
+                delegate(bool v) { SetStartup(v); })));
+            sp.Children.Add(Card(how.ToArray()));
 
             sp.Children.Add(SectionLabel("Notes"));
             sp.Children.Add(Card(new FrameworkElement[]
@@ -796,13 +840,20 @@ namespace NoteDock
             var sp = new StackPanel();
             sp.Margin = new Thickness(Pad, 0, Pad, 20);
 
+            // Only what actually works right now gets listed. A shortcut printed here
+            // that does nothing - the edge tab with no edge, the double tap with the hook
+            // switched off - is worse than no list at all.
             sp.Children.Add(SectionLabel("Anywhere in Windows"));
-            sp.Children.Add(Card(new FrameworkElement[]
+            var global = new List<FrameworkElement>();
+            if (cfg.DoubleTap)
             {
-                KeyRow("Open / close NoteDock", "Ctrl Alt N"),
-                KeyRow("New note anywhere", "Ctrl Alt Shift N"),
-                KeyRow("Hide / show edge tab", "Ctrl Alt H"),
-            }));
+                global.Add(KeyRow("Open / close NoteDock", "Ctrl Ctrl"));
+                global.Add(KeyRow("Same, as a chord", "Ctrl Alt N"));
+            }
+            else global.Add(KeyRow("Open / close NoteDock", "Ctrl Alt N"));
+            global.Add(KeyRow("New note anywhere", "Ctrl Alt Shift N"));
+            if (EdgeMode) global.Add(KeyRow("Hide / show edge tab", "Ctrl Alt H"));
+            sp.Children.Add(Card(global.ToArray()));
 
             sp.Children.Add(SectionLabel("In the panel"));
             sp.Children.Add(Card(new FrameworkElement[]
@@ -813,6 +864,7 @@ namespace NoteDock
                 KeyRow("Rename", "F2"),
                 KeyRow("Save now", "Ctrl S"),
                 KeyRow("Pin / unpin", "Ctrl P"),
+                KeyRow(FullMode ? "Leave full screen" : "Full screen", "F11"),
                 KeyRow("Next / previous note", "Ctrl Tab"),
                 KeyRow("Jump to note by position", "Ctrl 1" + ((char)0x2013).ToString() + "9"),
                 KeyRow("Move note along the dock", "Ctrl Shift " + arrows),
@@ -831,6 +883,7 @@ namespace NoteDock
             sv.HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled;
             try { sv.Resources.MergedDictionaries.Add((ResourceDictionary)XamlReader.Parse(ScrollBarXaml.Replace("THUMBCOLOR", ThumbHex))); }
             catch { }
+            body.MaxWidth = ColumnW;      // the same readable column as the note
             sv.Content = body;
             Grid.SetRow(sv, 1);
 
@@ -2340,6 +2393,7 @@ namespace NoteDock
             {
                 IntPtr fg = Native.GetForegroundWindow();
                 if (fg != hwnd) prevForeground = fg;
+                Native.ForceForeground(hwnd);
                 Activate();
                 editor.Focus();
                 Keyboard.Focus(editor);
@@ -2406,6 +2460,24 @@ namespace NoteDock
             else Expand(focus);
         }
 
+        // The hook fires on this thread, in the middle of Windows dispatching the key.
+        // Hand the work to the dispatcher rather than rebuilding a window from inside it.
+        void StartDoubleTap()
+        {
+            DoubleTap.Start(delegate
+            {
+                Dispatcher.BeginInvoke((Action)delegate { Toggle(true); });
+            });
+        }
+
+        void SetDoubleTap(bool on)
+        {
+            cfg.DoubleTap = on;
+            cfg.Save();
+            if (on) StartDoubleTap();
+            else DoubleTap.Stop();
+        }
+
         // Hiding the edge tab leaves nothing of NoteDock on screen at all. The global
         // hotkey and the tray icon are then the only ways back in - which is the point.
         void SetShowTab(bool show)
@@ -2440,6 +2512,11 @@ namespace NoteDock
         double LeftFor(bool exp)
         {
             Rect wa = SystemParameters.WorkArea;
+            // Floating layouts have one position, open or shut: when shut the window is
+            // hidden outright rather than parked at the edge. Width is already current -
+            // Place() sizes before it positions.
+            if (!EdgeMode)
+                return FullMode ? wa.Left : wa.Left + (wa.Width - Width) / 2;
             // Flush with the screen edge when open: throwing the mouse at the edge to open
             // must leave the cursor inside the panel, or it would instantly re-close.
             if (cfg.Side == "right")
@@ -2461,6 +2538,25 @@ namespace NoteDock
         void SetShape(bool open)
         {
             Rect wa = SystemParameters.WorkArea;
+            if (!EdgeMode)
+            {
+                double fw, fh;
+                if (FullMode) { fw = wa.Width; fh = wa.Height; }
+                else
+                {
+                    fw = Math.Min(CenterW, wa.Width - 80);
+                    fh = Math.Min(CenterH, wa.Height - 80);
+                    if (fh < 380) fh = Math.Min(380, wa.Height);
+                }
+                Width = fw;
+                Height = fh;
+                Top = FullMode ? wa.Top : wa.Top + (wa.Height - fh) / 2;
+                // No tab to leave behind: shut means gone. The tray icon and the hotkey
+                // are the way back, which is also what "hide the edge tab" does to edge.
+                if (content != null) content.Visibility = Visibility.Visible;
+                Visibility = open ? Visibility.Visible : Visibility.Hidden;
+                return;
+            }
             double h = open ? FullHeight() : Math.Min(cfg.TabHeight, wa.Height - 16);
             Width = PanelW;
             Height = h;
@@ -2488,13 +2584,25 @@ namespace NoteDock
         {
             StopAnim();
             if (cfg.AnimMs <= 0) return;
-            double dx = (cfg.Side == "right") ? 26 : -26;
             var ease = new QuarticEase();
             ease.EasingMode = EasingMode.EaseOut;
+            var dur = new Duration(TimeSpan.FromMilliseconds(cfg.AnimMs));
 
-            var ax = new DoubleAnimation(dx, 0, new Duration(TimeSpan.FromMilliseconds(cfg.AnimMs)));
-            ax.EasingFunction = ease;
-            slide.BeginAnimation(TranslateTransform.XProperty, ax);
+            if (EdgeMode)
+            {
+                // Comes in off the edge it is docked to.
+                var ax = new DoubleAnimation((cfg.Side == "right") ? 26 : -26, 0, dur);
+                ax.EasingFunction = ease;
+                slide.BeginAnimation(TranslateTransform.XProperty, ax);
+            }
+            else
+            {
+                // Floating: settles down onto the screen, since it has no edge to come
+                // from. Sliding sideways in the middle of the screen looks like a mistake.
+                var ay = new DoubleAnimation(-12, 0, dur);
+                ay.EasingFunction = ease;
+                slide.BeginAnimation(TranslateTransform.YProperty, ay);
+            }
 
             var ao = new DoubleAnimation(0, 1, new Duration(TimeSpan.FromMilliseconds(cfg.AnimMs * 0.75)));
             content.BeginAnimation(OpacityProperty, ao);
@@ -2505,7 +2613,9 @@ namespace NoteDock
             if (slide != null)
             {
                 slide.BeginAnimation(TranslateTransform.XProperty, null);
+                slide.BeginAnimation(TranslateTransform.YProperty, null);
                 slide.X = 0;
+                slide.Y = 0;
             }
             if (content != null)
             {
@@ -2529,6 +2639,14 @@ namespace NoteDock
                 return;
             }
             if (e.Key == Key.F2 && !ctrl && !alt) { FocusTitle(); e.Handled = true; return; }
+            // F11 means full screen everywhere else, so it does here too - and drops back
+            // to whatever layout you were in rather than always to edge.
+            if (e.Key == Key.F11 && !ctrl && !alt)
+            {
+                SetLayout(FullMode ? prevLayout : "full");
+                e.Handled = true;
+                return;
+            }
             // Ctrl+Alt must fall through: it is our global hotkey, and on many keyboard
             // layouts AltGr reports as Ctrl+Alt while typing @, €, etc.
             if (!ctrl || alt) return;
@@ -2851,7 +2969,7 @@ namespace NoteDock
         {
             tray = new WF.NotifyIcon();
             tray.Icon = MakeIcon();
-            tray.Text = "NoteDock  -  Ctrl+Alt+N";
+            tray.Text = "NoteDock  -  double-tap Ctrl";
             tray.Visible = true;
             tray.MouseClick += delegate(object s, WF.MouseEventArgs e)
             {
@@ -2871,7 +2989,7 @@ namespace NoteDock
             menu.Renderer = new WF.ToolStripProfessionalRenderer(new AppleColors(DarkChrome));
 
             // Everything else now lives behind the gear icon in the panel itself.
-            menu.Items.Add(Item("Open notes   Ctrl+Alt+N", delegate { Expand(true); }));
+            menu.Items.Add(Item("Open notes   Ctrl Ctrl", delegate { Expand(true); }));
             menu.Items.Add(Item("Settings", delegate
             {
                 Expand(true);
@@ -2906,14 +3024,12 @@ namespace NoteDock
             Retheme();
         }
 
-        // Rebuild everything that carries a colour. Separate from SetTheme because
-        // following Windows means rethemeing with the setting itself unchanged.
-        void Retheme()
+        // Tear the visual tree down and put it back. Both the theme and the layout change
+        // things the tree is built around - every brush in the first case, whether there
+        // is an edge grip at all in the second - so both come through here.
+        void Rebuild()
         {
             SaveCurrent(false);
-            ApplyTheme();
-            acrylicOk = Native.ApplyGlass(hwnd, DarkChrome);
-            glassOn = GlassNow();
             Note keep = current;
             current = null;
             BuildUi();
@@ -2921,8 +3037,28 @@ namespace NoteDock
             SelectNote(keep != null ? keep : (notes.Count > 0 ? notes[0] : null), false);
             if (settingsOpen && settingsSheet != null) settingsSheet.Visibility = Visibility.Visible;
             if (shortcutsOpen && shortcutsSheet != null) shortcutsSheet.Visibility = Visibility.Visible;
-            SetShape(expanded);
+            Place();
+        }
+
+        // Separate from SetTheme because following Windows means rethemeing with the
+        // setting itself unchanged.
+        void Retheme()
+        {
+            ApplyTheme();
+            acrylicOk = Native.ApplyGlass(hwnd, DarkChrome);
+            glassOn = GlassNow();
+            Rebuild();
             BuildTrayMenu();
+        }
+
+        void SetLayout(string layout)
+        {
+            if (cfg.Layout == layout) return;
+            if (cfg.Layout != "full") prevLayout = cfg.Layout;   // what F11 returns to
+            cfg.Layout = layout;
+            cfg.Save();
+            Rebuild();
+            if (expanded) { StopAnim(); PlayIn(); }
         }
 
         static WF.ToolStripMenuItem Item(string text, Action a)
@@ -3005,6 +3141,7 @@ namespace NoteDock
 
         void ExitApp()
         {
+            DoubleTap.Stop();
             saveTimer.Stop();
             CommitTitle();
             SaveCurrent(false);
@@ -3120,6 +3257,110 @@ namespace NoteDock
 
     // ------------------------------------------------------------------ interop
 
+    // Tap Ctrl twice to open or close. This cannot be a registered hotkey: Ctrl on its
+    // own is not one, and taking Ctrl+Space or Alt+Space instead would seize a key
+    // combination from every other application on the machine. A low-level keyboard hook
+    // can watch for it without owning it - this one only reads, always calls the next
+    // hook, and swallows nothing, so no other app can tell it is there.
+    static class DoubleTap
+    {
+        const int WH_KEYBOARD_LL = 13, HC_ACTION = 0;
+        const int WM_KEYDOWN = 0x0100, WM_KEYUP = 0x0101, WM_SYSKEYDOWN = 0x0104, WM_SYSKEYUP = 0x0105;
+        const int VK_CONTROL = 0x11, VK_LCONTROL = 0xA2, VK_RCONTROL = 0xA3;
+        const double GapMs = 350;           // fast enough to be deliberate, slow enough to hit
+
+        delegate IntPtr Proc(int code, IntPtr wp, IntPtr lp);
+
+        [DllImport("user32.dll", SetLastError = true)]
+        static extern IntPtr SetWindowsHookEx(int id, Proc fn, IntPtr mod, uint thread);
+        [DllImport("user32.dll")] static extern bool UnhookWindowsHookEx(IntPtr h);
+        [DllImport("user32.dll")] static extern IntPtr CallNextHookEx(IntPtr h, int code, IntPtr wp, IntPtr lp);
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode)] static extern IntPtr GetModuleHandle(string name);
+
+        static IntPtr hook = IntPtr.Zero;
+        static Proc keep;                   // the delegate has to outlive the hook, or it
+                                            // is collected and the callback lands nowhere
+        static Action fire;
+        static bool held, tainted;
+        static DateTime lastTap = DateTime.MinValue;
+
+        public static bool On { get { return hook != IntPtr.Zero; } }
+
+        public static void Start(Action onDoubleTap)
+        {
+            if (hook != IntPtr.Zero) return;
+            fire = onDoubleTap;
+            keep = Watch;
+            try { hook = SetWindowsHookEx(WH_KEYBOARD_LL, keep, GetModuleHandle(null), 0); }
+            catch { hook = IntPtr.Zero; }
+            if (hook == IntPtr.Zero) keep = null;
+        }
+
+        public static void Stop()
+        {
+            if (hook == IntPtr.Zero) return;
+            try { UnhookWindowsHookEx(hook); }
+            catch { }
+            hook = IntPtr.Zero;
+            keep = null;
+            held = false;
+            tainted = false;
+            lastTap = DateTime.MinValue;
+        }
+
+        static IntPtr Watch(int code, IntPtr wp, IntPtr lp)
+        {
+            // Every keystroke on the machine comes through here, and Windows quietly drops
+            // a hook whose callback throws. Nothing gets out of this.
+            try
+            {
+                if (code == HC_ACTION) Track(wp.ToInt32(), Marshal.ReadInt32(lp));
+            }
+            catch { }
+            return CallNextHookEx(hook, code, wp, lp);
+        }
+
+        static bool IsCtrl(int vk)
+        {
+            return vk == VK_CONTROL || vk == VK_LCONTROL || vk == VK_RCONTROL;
+        }
+
+        // A tap only counts when Ctrl went down and came back up with nothing pressed in
+        // between. That is the whole trick: without it, Ctrl+C then Ctrl+V reads as a
+        // double tap - two Ctrl key-ups, comfortably inside 350ms - and the panel would
+        // fly open every time somebody copied and pasted.
+        static void Track(int msg, int vk)
+        {
+            bool down = (msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN);
+            bool up = (msg == WM_KEYUP || msg == WM_SYSKEYUP);
+            if (!down && !up) return;
+
+            if (!IsCtrl(vk))
+            {
+                if (down) { tainted = true; lastTap = DateTime.MinValue; }
+                return;
+            }
+
+            if (down)
+            {
+                if (!held) { held = true; tainted = false; }   // auto-repeat is not a new tap
+                return;
+            }
+
+            held = false;
+            if (tainted) { lastTap = DateTime.MinValue; return; }
+
+            DateTime now = DateTime.UtcNow;
+            if (lastTap != DateTime.MinValue && (now - lastTap).TotalMilliseconds <= GapMs)
+            {
+                lastTap = DateTime.MinValue;
+                Action f = fire;
+                if (f != null) f();
+            }
+            else lastTap = now;
+        }
+    }
+
     static class Native
     {
         public const uint MOD_ALT = 0x0001, MOD_CONTROL = 0x0002, MOD_SHIFT = 0x0004;
@@ -3132,6 +3373,33 @@ namespace NoteDock
         [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h, out RECT r);
         [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
         [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr hWnd);
+        [DllImport("user32.dll")] static extern bool BringWindowToTop(IntPtr hWnd);
+        [DllImport("user32.dll")] static extern bool AttachThreadInput(uint from, uint to, bool attach);
+        [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint pid);
+        [DllImport("kernel32.dll")] static extern uint GetCurrentThreadId();
+
+        // Windows only lets the process that already holds the foreground hand it on. A
+        // registered hotkey earns that right for us; a keyboard hook does not - so the
+        // double-tap could open the panel but not put the caret in it, which makes it
+        // useless for actually writing something down. Borrowing the foreground thread's
+        // input queue for the length of one call is the long-standing way round it.
+        public static void ForceForeground(IntPtr h)
+        {
+            if (h == IntPtr.Zero) return;
+            try
+            {
+                IntPtr fg = GetForegroundWindow();
+                if (fg == h) return;
+                uint pid;
+                uint theirs = (fg == IntPtr.Zero) ? 0 : GetWindowThreadProcessId(fg, out pid);
+                uint mine = GetCurrentThreadId();
+                bool borrowed = theirs != 0 && theirs != mine && AttachThreadInput(mine, theirs, true);
+                SetForegroundWindow(h);
+                BringWindowToTop(h);
+                if (borrowed) AttachThreadInput(mine, theirs, false);
+            }
+            catch { }
+        }
         [DllImport("user32.dll")] static extern int GetWindowLong(IntPtr hWnd, int nIndex);
         [DllImport("user32.dll")] static extern int SetWindowLong(IntPtr hWnd, int nIndex, int dwNewLong);
         [DllImport("dwmapi.dll")] static extern int DwmSetWindowAttribute(IntPtr hwnd, int attr, ref int value, int size);
