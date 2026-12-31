@@ -53,6 +53,8 @@ namespace NoteDock
         public string Layout = "edge";
         // "system" follows Windows and is the default; "light" and "dark" pin it.
         public string Theme = "system";
+        // "system" follows the Windows UI language; any code in the lang folder pins it.
+        public string Lang = "system";   // zh layer: Eric-Don - github.com/EricDon23
         public bool Pinned = false;
         public bool HoverOpen = true;
         public bool DoubleTap = true;       // tap Ctrl twice to open or close
@@ -106,6 +108,8 @@ namespace NoteDock
                                  : (v == "full") ? "full" : "edge";
                     else if (k == "theme")
                         c.Theme = (v == "dark") ? "dark" : (v == "light") ? "light" : "system";
+                    else if (k == "lang")
+                        c.Lang = Loc.Known(v) ? v : "system";   // zh layer: Eric-Don - github.com/EricDon23
                     else if (k == "pinned") c.Pinned = (v == "1");
                     else if (k == "hoveropen") c.HoverOpen = (v != "0");
                     else if (k == "doubletap") c.DoubleTap = (v != "0");
@@ -144,6 +148,7 @@ namespace NoteDock
                 sb.AppendLine("side=" + Side);
                 sb.AppendLine("layout=" + Layout);
                 sb.AppendLine("theme=" + Theme);
+                sb.AppendLine("lang=" + Lang);   // zh layer: Eric-Don - github.com/EricDon23
                 sb.AppendLine("pinned=" + (Pinned ? "1" : "0"));
                 sb.AppendLine("hoveropen=" + (HoverOpen ? "1" : "0"));
                 sb.AppendLine("doubletap=" + (DoubleTap ? "1" : "0"));
@@ -180,9 +185,9 @@ namespace NoteDock
         // the body: typing in the note must never rewrite the header underneath you.
         public string Title()
         {
-            if (IsScratch) return "Scratch";
+            if (IsScratch) return Loc.T("Scratch");
             string t = System.IO.Path.GetFileNameWithoutExtension(Path);
-            return string.IsNullOrEmpty(t) ? "Untitled" : t;
+            return string.IsNullOrEmpty(t) ? Loc.T("Untitled") : t;
         }
 
         public static string Sanitize(string title)
@@ -194,8 +199,213 @@ namespace NoteDock
             string s = sb.ToString().Trim().TrimEnd('.').Trim();
             while (s.Contains("  ")) s = s.Replace("  ", " ");
             if (s.Length > 48) s = s.Substring(0, 48).Trim();
-            if (s.Length == 0) s = "Untitled";
+            if (s.Length == 0) s = Loc.T("Untitled");
             return s;
+        }
+    }
+
+    // ---------------------------------------------------------------- language
+    // zh layer by Eric-Don - github.com/EricDon23, laid over upstream NoteDock (MIT,
+    // shaikhmubin02/notedock). The same shape as Theme: "system" follows the Windows UI
+    // language and switches with it, while any code the lang folder carries pins it.
+    // English is the key and the fallback - a key that has not been translated yet simply
+    // comes back as English, so a half-finished translation still runs instead of
+    // printing blanks. The words themselves are files, one per language, so the panel
+    // does not grow a dictionary for every country that reads it.
+
+    // Every word the panel prints is an English string; every language is a file in the
+    // lang folder saying what those strings read like in it. A file is one flat JSON
+    // object - the English string as the key, its translation as the value - plus the
+    // three things only a file knows: _code, what goes into the ini; _name, what the
+    // language calls itself; _order, where it sits in the menu. No parser library, for
+    // the same reason there is no installer: a dependency would outweigh the program.
+    // zh layer: Eric-Don - github.com/EricDon23
+    public static class Loc
+    {
+        // The language in effect, already resolved: "system" never gets this far, so
+        // there is always a code to print on the settings button and a table to read.
+        static string code = "en";
+
+        // Every language the folder carries, in menu order: the code that goes into the
+        // ini, then the name the language calls itself - written in its own language, the
+        // way a language list always is. Both come from the files, so adding one is a file
+        // and nothing else: no other code knows how many there are.
+        public static readonly string[][] Langs;
+
+        // One table per code, each a word list keyed by the English string it stands for.
+        // English is the key language and is always here, because it is what every other
+        // table falls back to, line by line.
+        static readonly Dictionary<string, Dictionary<string, string>> Tables =
+            new Dictionary<string, Dictionary<string, string>>(StringComparer.Ordinal);
+
+        static Loc() { Langs = Scan(); }
+
+        // Where the word lists live: beside the ini, so a copy of the exe with its lang
+        // folder is a portable install carrying the languages it was copied with.
+        public static string Dir() { return Path.Combine(Config.StateDir(), "lang"); }
+
+        // What the settings button prints on its face.
+        public static string Code { get { return code; } }
+
+        public static string Name(string l)
+        {
+            for (int i = 0; i < Langs.Length; i++)
+                if (Langs[i][0] == l) return Langs[i][1];
+            return l;
+        }
+
+        // Whether a code is one of ours. Config asks before it keeps a value, so an ini
+        // written by a newer build cannot hand this one a language it would print blanks in.
+        public static bool Known(string l)
+        {
+            for (int i = 0; i < Langs.Length; i++)
+                if (Langs[i][0] == l) return true;
+            return false;
+        }
+
+        public static void Set(string lang)
+        {
+            string l = (lang ?? "").Trim().ToLowerInvariant();
+            if (l == "system" || l.Length == 0)
+            {
+                // Windows' own answer, region included: zh-TW and zh-HK are not the same
+                // words as zh-CN, so the full name gets the first chance to match.
+                l = CultureInfo.CurrentUICulture.Name.ToLowerInvariant();
+                if (!Known(l))
+                {
+                    l = CultureInfo.CurrentUICulture.TwoLetterISOLanguageName.ToLowerInvariant();
+                    string r = CultureInfo.CurrentUICulture.Name.ToLowerInvariant();
+                    if (l == "zh" && (r.EndsWith("-tw") || r.EndsWith("-hk") || r.EndsWith("-mo")))
+                        l = "zh-hant";
+                }
+            }
+            if (!Known(l)) l = "en";            // nothing matched: stay on the key language
+            code = l;
+        }
+
+        public static string T(string en, object arg)
+        {
+            return string.Format(T(en), arg);
+        }
+
+        public static string T(string en)
+        {
+            if (string.IsNullOrEmpty(en)) return en;
+            Dictionary<string, string> t;
+            string s;
+            if (Tables.TryGetValue(code, out t) && t.TryGetValue(en, out s) && s.Length > 0) return s;
+            if (code != "en" && Tables.TryGetValue("en", out t) && t.TryGetValue(en, out s) && s.Length > 0) return s;
+            return en;                          // the key is the English word itself
+        }
+
+        // Read every *.json in the folder. Nothing here can cost the user their notes: a
+        // file that does not parse, or does not say which language it is, is skipped and
+        // the rest still load - a bad word list is one language missing, not a dead panel.
+        static string[][] Scan()
+        {
+            var found = new List<string[]>();   // code, name, and _order as text
+            try
+            {
+                foreach (string f in Directory.GetFiles(Dir(), "*.json"))
+                {
+                    try
+                    {
+                        var t = Read(File.ReadAllText(f, Encoding.UTF8));
+                        string c, n;
+                        if (!t.TryGetValue("_code", out c) || !t.TryGetValue("_name", out n)) continue;
+                        c = c.Trim().ToLowerInvariant();
+                        n = n.Trim();
+                        if (c.Length == 0 || n.Length == 0 || Tables.ContainsKey(c)) continue;
+                        string o;
+                        if (!t.TryGetValue("_order", out o)) o = "999";
+                        Tables[c] = t;
+                        found.Add(new string[] { c, n, o });
+                    }
+                    catch { }
+                }
+            }
+            catch { }
+
+            // English is the key language and every other table's last resort, so it is
+            // here whether or not its file is: an empty table still answers "the key".
+            if (!Tables.ContainsKey("en"))
+            {
+                Tables["en"] = new Dictionary<string, string>(StringComparer.Ordinal);
+                found.Add(new string[] { "en", "English", "30" });
+            }
+
+            found.Sort(delegate(string[] a, string[] b)
+            {
+                int x, y;
+                int.TryParse(a[2], out x);
+                int.TryParse(b[2], out y);
+                if (x != y) return x.CompareTo(y);
+                return string.Compare(a[0], b[0], StringComparison.Ordinal);
+            });
+
+            var langs = new string[found.Count][];
+            for (int i = 0; i < found.Count; i++)
+                langs[i] = new string[] { found[i][0], found[i][1] };
+            return langs;
+        }
+
+        // A word list is one flat object of string to string, so reading it is a single
+        // pass with no tree to build: keys and values quoted, everything else skipped.
+        static Dictionary<string, string> Read(string s)
+        {
+            var d = new Dictionary<string, string>(StringComparer.Ordinal);
+            int i = s.IndexOf('{');
+            if (i < 0) return d;
+            i++;
+            while (i < s.Length)
+            {
+                while (i < s.Length && s[i] != '"' && s[i] != '}') i++;
+                if (i >= s.Length || s[i] == '}') break;
+                string k = Quoted(s, ref i);
+                while (i < s.Length && s[i] != ':' && s[i] != '}') i++;
+                if (i >= s.Length || s[i] != ':') break;
+                i++;
+                while (i < s.Length && char.IsWhiteSpace(s[i])) i++;
+                if (i >= s.Length) break;
+                if (s[i] == '"') { d[k] = Quoted(s, ref i); continue; }
+                // Anything that is not a quoted string: read the bare token to its comma.
+                // _order is a number, and a number read as a key would shift the whole file
+                // one entry out of step - every word landing on its neighbour's name.
+                int at = i;
+                while (i < s.Length && s[i] != ',' && s[i] != '}') i++;
+                d[k] = s.Substring(at, i - at).Trim();
+            }
+            return d;
+        }
+
+        // One JSON string, escapes and all. An escape it does not know passes its letter
+        // through rather than failing the file: a stray backslash should cost one line,
+        // not a whole language.
+        static string Quoted(string s, ref int i)
+        {
+            var sb = new StringBuilder();
+            i++;                                        // the opening quote
+            while (i < s.Length)
+            {
+                char c = s[i++];
+                if (c == '"') break;
+                if (c != '\\' || i >= s.Length) { sb.Append(c); continue; }
+                char e = s[i++];
+                if (e == 'n') sb.Append('\n');
+                else if (e == 't') sb.Append('\t');
+                else if (e == 'r') sb.Append('\r');
+                else if (e == 'u' && i + 4 <= s.Length)
+                {
+                    int cp;
+                    if (int.TryParse(s.Substring(i, 4), NumberStyles.HexNumber, CultureInfo.InvariantCulture, out cp))
+                    {
+                        sb.Append((char)cp);
+                        i += 4;
+                    }
+                }
+                else sb.Append(e);
+            }
+            return sb.ToString();
         }
     }
 
@@ -223,9 +433,14 @@ namespace NoteDock
 
         // Apple's own UI stack, in Apple's own order, with the nearest thing Windows
         // ships at the end. SF Pro is a free download, so anyone who has installed it
-        // gets real San Francisco; everyone else lands on Segoe UI Variable.
+        // gets real San Francisco; everyone else lands on Segoe UI Variable. The script
+        // faces are named last for the same reason - each only ever answers for glyphs the
+        // ones before it do not have, so Latin text still lands on SF Pro or Segoe, and the
+        // list can carry every language the lang folder offers without moving that first
+        // glyph.   // zh layer: Eric-Don - github.com/EricDon23
         static readonly FontFamily UiFont   = new FontFamily(
-            "SF Pro Text, SF Pro Display, SF Pro, Helvetica Neue, Segoe UI Variable Text, Segoe UI");
+            "SF Pro Text, SF Pro Display, SF Pro, Helvetica Neue, Segoe UI Variable Text, Segoe UI, " +
+            "Microsoft YaHei UI, Microsoft JhengHei UI, Yu Gothic UI, Malgun Gothic, Nirmala UI, Leelawadee UI");
         static readonly FontFamily IconFont = new FontFamily("Segoe Fluent Icons, Segoe MDL2 Assets");
         // Pin the marker glyphs to one font. Left to fallback, U+2611 resolves from Segoe
         // UI Emoji as a heavy filled box while U+2610 comes from elsewhere as a thin
@@ -393,6 +608,7 @@ namespace NoteDock
         public DockWindow()
         {
             cfg = Config.Load();
+            Loc.Set(cfg.Lang);
             ApplyTheme();
 
             // Registered before the UI exists: from here on, nothing that goes wrong can
@@ -517,7 +733,7 @@ namespace NoteDock
                 var handle = new Border();
                 handle.Background = Brushes.Transparent;
                 handle.Cursor = Cursors.Hand;
-                    handle.ToolTip = "Hover or click to open  (double-tap Ctrl)";
+                    handle.ToolTip = Loc.T("Hover or click to open  (double-tap Ctrl)");
                 var pill = new Border();
                 pill.Width = 4; pill.Height = 48;
                 pill.CornerRadius = new CornerRadius(2);
@@ -580,7 +796,7 @@ namespace NoteDock
             Grid.SetColumn(titleBox, 0);
 
             titleHint = new TextBlock();
-            titleHint.Text = "Untitled";
+            titleHint.Text = Loc.T("Untitled");
             titleHint.FontFamily = UiFont;
             titleHint.FontSize = 13;
             titleHint.FontWeight = FontWeights.SemiBold;
@@ -591,7 +807,7 @@ namespace NoteDock
             Grid.SetColumn(titleHint, 0);
 
             savedFlash = new TextBlock();
-            savedFlash.Text = "Saved";
+            savedFlash.Text = Loc.T("Saved");
             savedFlash.FontFamily = UiFont;
             savedFlash.FontSize = 10.5;
             savedFlash.Foreground = Ink40;
@@ -610,10 +826,10 @@ namespace NoteDock
             btns.Orientation = Orientation.Horizontal;
             btns.VerticalAlignment = VerticalAlignment.Center;
             btns.Margin = new Thickness(0, 0, 10, 0);
-            btns.Children.Add(IconButton(((char)0xE713).ToString(), "Settings", ToggleSettings));
-            pinBtn = IconButton("", "Keep open (pin)", TogglePin);
+            btns.Children.Add(IconButton(((char)0xE713).ToString(), Loc.T("Settings"), ToggleSettings));
+            pinBtn = IconButton("", Loc.T("Keep open (pin)"), TogglePin);
             btns.Children.Add(pinBtn);
-            btns.Children.Add(IconButton(right ? "" : "", "Hide  (Esc)", Collapse));
+            btns.Children.Add(IconButton(right ? "" : "", Loc.T("Hide  (Esc)"), Collapse));
             Grid.SetColumn(btns, 1);
             header.Children.Add(btns);
 
@@ -654,7 +870,7 @@ namespace NoteDock
             }
             catch { }
             hint = new TextBlock();
-            hint.Text = "Start typing" + ((char)0x2026);   // the real ellipsis, per the HIG
+            hint.Text = Loc.T("Start typing") + ((char)0x2026);   // the real ellipsis, per the HIG
             hint.FontFamily = UiFont;
             hint.FontSize = 13.5;
             hint.Foreground = Ink40;
@@ -788,50 +1004,52 @@ namespace NoteDock
             // Dock side, the edge tab and open-on-hover are all about an edge, so they
             // are only built when there is one. Apple hides what cannot apply rather than
             // leaving a dead control on the screen.
-            sp.Children.Add(SectionLabel("Appearance"));
+            sp.Children.Add(SectionLabel(Loc.T("Appearance")));
             var look = new List<FrameworkElement>();
-            look.Add(SettingRow("Theme", Segmented(new string[] { "Light", "Dark", "Auto" },
+            // zh layer: Eric-Don - github.com/EricDon23
+            look.Add(SettingRow(Loc.T("Language"), LangButton()));
+            look.Add(SettingRow(Loc.T("Theme"), Segmented(new string[] { Loc.T("Light"), Loc.T("Dark"), Loc.T("Auto") },
                 (cfg.Theme == "light") ? 0 : (cfg.Theme == "dark") ? 1 : 2,
                 delegate(int i) { SetTheme(i == 0 ? "light" : (i == 1) ? "dark" : "system"); })));
-            look.Add(SettingRow("Layout", Segmented(new string[] { "Edge", "Centre", "Full" },
+            look.Add(SettingRow(Loc.T("Layout"), Segmented(new string[] { Loc.T("Edge"), Loc.T("Centre"), Loc.T("Full") },
                 (cfg.Layout == "center") ? 1 : (cfg.Layout == "full") ? 2 : 0,
                 delegate(int i) { SetLayout(i == 1 ? "center" : (i == 2) ? "full" : "edge"); })));
             if (EdgeMode)
-                look.Add(SettingRow("Dock side", Segmented(new string[] { "Left", "Right" },
+                look.Add(SettingRow(Loc.T("Dock side"), Segmented(new string[] { Loc.T("Left"), Loc.T("Right") },
                     cfg.Side == "left" ? 0 : 1, delegate(int i) { SetSide(i == 0 ? "left" : "right"); })));
             sp.Children.Add(Card(look.ToArray()));
 
-            sp.Children.Add(SectionLabel("Behaviour"));
+            sp.Children.Add(SectionLabel(Loc.T("Behaviour")));
             var how = new List<FrameworkElement>();
             tabSwitch = null;
             if (EdgeMode)
             {
                 tabSwitch = Switch(cfg.ShowTab, delegate(bool v) { SetShowTab(v); });
-                how.Add(SettingRow("Show edge tab", tabSwitch));
-                how.Add(SettingRow("Open on hover", Switch(cfg.HoverOpen,
+                how.Add(SettingRow(Loc.T("Show edge tab"), tabSwitch));
+                how.Add(SettingRow(Loc.T("Open on hover"), Switch(cfg.HoverOpen,
                     delegate(bool v) { cfg.HoverOpen = v; cfg.Save(); })));
             }
-            how.Add(SettingRow("Double-tap Ctrl to open", Switch(cfg.DoubleTap,
+            how.Add(SettingRow(Loc.T("Double-tap Ctrl to open"), Switch(cfg.DoubleTap,
                 delegate(bool v) { SetDoubleTap(v); })));
-            how.Add(SettingRow("Keep panel open", Switch(cfg.Pinned,
+            how.Add(SettingRow(Loc.T("Keep panel open"), Switch(cfg.Pinned,
                 delegate(bool v) { cfg.Pinned = v; cfg.Save(); UpdatePinVisual(); })));
-            how.Add(SettingRow("Start with Windows", Switch(IsStartupOn(),
+            how.Add(SettingRow(Loc.T("Start with Windows"), Switch(IsStartupOn(),
                 delegate(bool v) { SetStartup(v); })));
             sp.Children.Add(Card(how.ToArray()));
 
-            sp.Children.Add(SectionLabel("Notes"));
+            sp.Children.Add(SectionLabel(Loc.T("Notes")));
             sp.Children.Add(Card(new FrameworkElement[]
             {
-                ActionRow("Open notes folder", delegate
+                ActionRow(Loc.T("Open notes folder"), delegate
                 {
                     try { System.Diagnostics.Process.Start("explorer.exe", "\"" + cfg.ResolvedNotesDir() + "\""); }
                     catch { }
                 }),
-                ActionRow("Keyboard shortcuts", delegate { ToggleShortcuts(); }),
-                ActionRow("Quit NoteDock", delegate { ExitApp(); }, true, false),
+                ActionRow(Loc.T("Keyboard shortcuts"), delegate { ToggleShortcuts(); }),
+                ActionRow(Loc.T("Quit NoteDock"), delegate { ExitApp(); }, true, false),
             }));
 
-            settingsSheet = Sheet("Settings", sp, delegate { ToggleSettings(); });
+            settingsSheet = Sheet(Loc.T("Settings"), sp, delegate { ToggleSettings(); });
             content.Children.Add(settingsSheet);
 
             // Added after the settings sheet, so it lands on top of it.
@@ -849,34 +1067,34 @@ namespace NoteDock
             // Only what actually works right now gets listed. A shortcut printed here
             // that does nothing - the edge tab with no edge, the double tap with the hook
             // switched off - is worse than no list at all.
-            sp.Children.Add(SectionLabel("Anywhere in Windows"));
+            sp.Children.Add(SectionLabel(Loc.T("Anywhere in Windows")));
             var global = new List<FrameworkElement>();
             if (cfg.DoubleTap)
             {
-                global.Add(KeyRow("Open / close NoteDock", "Ctrl Ctrl"));
-                global.Add(KeyRow("Same, as a chord", "Ctrl Alt N"));
+                global.Add(KeyRow(Loc.T("Open / close NoteDock"), "Ctrl Ctrl"));
+                global.Add(KeyRow(Loc.T("Same, as a chord"), "Ctrl Alt N"));
             }
-            else global.Add(KeyRow("Open / close NoteDock", "Ctrl Alt N"));
-            global.Add(KeyRow("New note anywhere", "Ctrl Alt Shift N"));
-            if (EdgeMode) global.Add(KeyRow("Hide / show edge tab", "Ctrl Alt H"));
+            else global.Add(KeyRow(Loc.T("Open / close NoteDock"), "Ctrl Alt N"));
+            global.Add(KeyRow(Loc.T("New note anywhere"), "Ctrl Alt Shift N"));
+            if (EdgeMode) global.Add(KeyRow(Loc.T("Hide / show edge tab"), "Ctrl Alt H"));
             sp.Children.Add(Card(global.ToArray()));
 
-            sp.Children.Add(SectionLabel("In the panel"));
+            sp.Children.Add(SectionLabel(Loc.T("In the panel")));
             sp.Children.Add(Card(new FrameworkElement[]
             {
-                KeyRow("Close", "Esc"),
-                KeyRow("New note", "Ctrl N"),
-                KeyRow("Delete note", "Ctrl D"),
-                KeyRow("Rename", "F2"),
-                KeyRow("Save now", "Ctrl S"),
-                KeyRow("Pin / unpin", "Ctrl P"),
-                KeyRow(FullMode ? "Leave full screen" : "Full screen", "F11"),
-                KeyRow("Next / previous note", "Ctrl Tab"),
-                KeyRow("Jump to note by position", "Ctrl 1" + ((char)0x2013).ToString() + "9"),
-                KeyRow("Move note along the dock", "Ctrl Shift " + arrows),
+                KeyRow(Loc.T("Close"), "Esc"),
+                KeyRow(Loc.T("New note"), "Ctrl N"),
+                KeyRow(Loc.T("Delete note"), "Ctrl D"),
+                KeyRow(Loc.T("Rename"), "F2"),
+                KeyRow(Loc.T("Save now"), "Ctrl S"),
+                KeyRow(Loc.T("Pin / unpin"), "Ctrl P"),
+                KeyRow(FullMode ? Loc.T("Leave full screen") : Loc.T("Full screen"), "F11"),
+                KeyRow(Loc.T("Next / previous note"), "Ctrl Tab"),
+                KeyRow(Loc.T("Jump to note by position"), "Ctrl 1" + ((char)0x2013).ToString() + "9"),
+                KeyRow(Loc.T("Move note along the dock"), "Ctrl Shift " + arrows),
             }));
 
-            shortcutsSheet = Sheet("Keyboard shortcuts", sp, delegate { ToggleShortcuts(); });
+            shortcutsSheet = Sheet(Loc.T("Keyboard shortcuts"), sp, delegate { ToggleShortcuts(); });
             content.Children.Add(shortcutsSheet);
         }
 
@@ -935,7 +1153,7 @@ namespace NoteDock
             Grid.SetColumn(t, 0);
             g.Children.Add(t);
 
-            Border d = TextButton("Done", done);
+            Border d = TextButton(Loc.T("Done"), done);
             d.VerticalAlignment = VerticalAlignment.Center;
             d.Margin = new Thickness(0, 0, -6, 0);
             Grid.SetColumn(d, 1);
@@ -1121,6 +1339,144 @@ namespace NoteDock
             track.Background = DarkChrome ? Frz("#3D767680") : Frz("#1F767680");   // tertiarySystemFill
             track.Child = sp;
             return track;
+        }
+
+        // The language pop-up: the language in effect on its face, and every language Loc
+        // carries in a menu under it. The same card, shadow and row hover as the slash menu
+        // one screen up, so this reads as one more thing the panel already does. The menu is
+        // built from Loc.Langs, so a new language needs no change here either.
+        // zh layer: Eric-Don - github.com/EricDon23
+        FrameworkElement LangButton()
+        {
+            var face = new StackPanel();
+            face.Orientation = Orientation.Horizontal;
+
+            var current = new TextBlock();
+            current.Text = Loc.Name(Loc.Code);
+            current.FontFamily = UiFont;
+            current.FontSize = 12;
+            current.Foreground = Ink;
+            current.VerticalAlignment = VerticalAlignment.Center;
+            face.Children.Add(current);
+
+            var chevron = new TextBlock();
+            chevron.Text = ((char)0xE70D).ToString();   // chevron down
+            chevron.FontFamily = IconFont;
+            chevron.FontSize = 8;
+            chevron.Foreground = Ink60;
+            chevron.VerticalAlignment = VerticalAlignment.Center;
+            chevron.Margin = new Thickness(6, 1, 0, 0);
+            face.Children.Add(chevron);
+
+            var pill = new Border();
+            pill.CornerRadius = new CornerRadius(6);
+            pill.Padding = new Thickness(10, 3, 8, 4);
+            pill.MinWidth = 60;
+            pill.Cursor = Cursors.Hand;
+            pill.Background = DarkChrome ? Frz("#3D767680") : Frz("#1F767680");   // tertiarySystemFill
+            pill.Child = face;
+
+            var rows = new StackPanel();
+            var popup = new Popup();
+            for (int i = 0; i < Loc.Langs.Length; i++)
+            {
+                string pick = Loc.Langs[i][0];
+
+                var g = new Grid();
+                var c0 = new ColumnDefinition(); c0.Width = new GridLength(1, GridUnitType.Star);
+                var c1 = new ColumnDefinition(); c1.Width = GridLength.Auto;
+                g.ColumnDefinitions.Add(c0);
+                g.ColumnDefinitions.Add(c1);
+
+                var t = new TextBlock();
+                t.Text = Loc.Name(pick);
+                t.FontFamily = UiFont;
+                t.FontSize = 12;
+                t.Foreground = Ink;
+                t.VerticalAlignment = VerticalAlignment.Center;
+                t.Margin = new Thickness(9, 0, 16, 0);
+                Grid.SetColumn(t, 0);
+                g.Children.Add(t);
+
+                // The one in effect keeps a tick, the way a menu marks what is already on.
+                if (pick == Loc.Code)
+                {
+                    var tick = new TextBlock();
+                    tick.Text = ((char)0xE73E).ToString();   // checkmark
+                    tick.FontFamily = IconFont;
+                    tick.FontSize = 11;
+                    tick.Foreground = Accent;
+                    tick.VerticalAlignment = VerticalAlignment.Center;
+                    tick.Margin = new Thickness(0, 0, 9, 0);
+                    Grid.SetColumn(tick, 1);
+                    g.Children.Add(tick);
+                }
+
+                var row = new Border();
+                row.CornerRadius = new CornerRadius(7);
+                row.Padding = new Thickness(0, 5, 0, 5);
+                row.Cursor = Cursors.Hand;
+                row.Background = Brushes.Transparent;
+                row.Child = g;
+                row.MouseEnter += delegate { row.Background = Hover; };
+                row.MouseLeave += delegate { row.Background = Brushes.Transparent; };
+                row.MouseLeftButtonUp += delegate { popup.IsOpen = false; SetLang(pick); };
+                rows.Children.Add(row);
+            }
+
+            // The folder can carry more languages than a panel is tall: the list scrolls
+            // inside the card instead of running off the screen, with the same thin thumb
+            // the sheets use.
+            var list = new ScrollViewer();
+            list.VerticalScrollBarVisibility = ScrollBarVisibility.Auto;
+            list.HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled;
+            var skin = ScrollBarXaml.Replace("THUMBCOLOR", ThumbHex);
+            try { list.Resources.MergedDictionaries.Add((ResourceDictionary)XamlReader.Parse(skin)); }
+            catch { }
+            list.MaxHeight = 384;                  // fifteen rows: the cut lands on a row
+            list.Content = rows;
+
+            var card = new Border();
+            card.Background = SheetBg;             // opaque: it is its own window
+            card.BorderBrush = GlassBd;
+            card.BorderThickness = new Thickness(1);
+            card.CornerRadius = new CornerRadius(12);
+            card.Padding = new Thickness(6);
+            card.MinWidth = 180;
+            card.Child = list;
+            TextOptions.SetTextRenderingMode(card, TextRenderingMode.Grayscale);
+            var shadow = new DropShadowEffect();
+            shadow.Color = Colors.Black;
+            shadow.Opacity = DarkChrome ? 0.55 : 0.22;
+            shadow.BlurRadius = 16;
+            shadow.ShadowDepth = 3;
+            shadow.Direction = 270;
+            card.Effect = shadow;
+
+            popup.AllowsTransparency = true;
+            popup.StaysOpen = false;               // a click anywhere else closes it, like a menu
+            popup.PlacementTarget = pill;
+            popup.Placement = PlacementMode.Custom;
+            popup.Child = card;
+            // Right edges flush: the button sits at the right of its row, so the menu has to
+            // grow leftwards to stay on the screen it was opened on.
+            popup.CustomPopupPlacementCallback = delegate(Size menu, Size target, Point offset)
+            {
+                return new CustomPopupPlacement[]
+                {
+                    new CustomPopupPlacement(new Point(target.Width - menu.Width, target.Height + 6),
+                        PopupPrimaryAxis.Horizontal)
+                };
+            };
+
+            pill.MouseLeftButtonUp += delegate { if (!popup.IsOpen) popup.IsOpen = true; };
+
+            // The popup rides along in the same tree as the button it belongs to, so Rebuild
+            // takes it down with everything else.
+            var host = new Grid();
+            host.Children.Add(pill);
+            host.Children.Add(popup);
+            return host;
         }
 
         FrameworkElement ActionRow(string label, Action a) { return ActionRow(label, a, false, true); }
@@ -1948,9 +2304,9 @@ namespace NoteDock
         {
             SaveCurrent(false);
             string dir = cfg.ResolvedNotesDir();
-            string p = Path.Combine(dir, "Untitled.txt");
+            string p = Path.Combine(dir, Loc.T("Untitled") + ".txt");
             int k = 2;
-            while (File.Exists(p) && k < 500) { p = Path.Combine(dir, "Untitled " + k + ".txt"); k++; }
+            while (File.Exists(p) && k < 500) { p = Path.Combine(dir, Loc.T("Untitled") + " " + k + ".txt"); k++; }
             try { File.WriteAllText(p, "", new UTF8Encoding(false)); }
             catch { return; }
 
@@ -2179,7 +2535,7 @@ namespace NoteDock
             cm.Closed += delegate { menuOpen = false; };
             b.ContextMenu = cm;
 
-            b.MouseEnter += delegate { SetHoverLabel(rest.Count + " more"); };
+            b.MouseEnter += delegate { SetHoverLabel(Loc.T("{0} more", rest.Count)); };
             b.MouseLeftButtonUp += delegate
             {
                 cm.PlacementTarget = b;
@@ -2256,12 +2612,12 @@ namespace NoteDock
 
             var cm = new ContextMenu();
             var del = new MenuItem();
-            del.Header = "Delete note";
+            del.Header = Loc.T("Delete note");
             del.IsEnabled = !n.IsScratch;
             del.Click += delegate { DeleteNote(n); };
             cm.Items.Add(del);
             var rev = new MenuItem();
-            rev.Header = "Show file in Explorer";
+            rev.Header = Loc.T("Show file in Explorer");
             rev.Click += delegate
             {
                 try { System.Diagnostics.Process.Start("explorer.exe", "/select,\"" + n.Path + "\""); }
@@ -2310,7 +2666,7 @@ namespace NoteDock
             t.HorizontalAlignment = HorizontalAlignment.Center;
             t.VerticalAlignment = VerticalAlignment.Center;
             b.Child = t;
-            b.MouseEnter += delegate { SetHoverLabel("New note  (Ctrl+N)"); };
+            b.MouseEnter += delegate { SetHoverLabel(Loc.T("New note  (Ctrl+N)")); };
             b.MouseLeftButtonUp += delegate { NewNote(); };
             return b;
         }
@@ -2563,7 +2919,7 @@ namespace NoteDock
             if (t == null) return;
             t.Foreground = cfg.Pinned ? Accent : Ink60;
             pinBtn.Background = cfg.Pinned ? Hover : Brushes.Transparent;
-            pinBtn.ToolTip = cfg.Pinned ? "Unpin (auto-hide again)" : "Keep open (pin)";
+            pinBtn.ToolTip = cfg.Pinned ? Loc.T("Unpin (auto-hide again)") : Loc.T("Keep open (pin)");
         }
 
         double LeftFor(bool exp)
@@ -2859,7 +3215,7 @@ namespace NoteDock
                 g.Children.Add(tile);
 
                 var lbl = new TextBlock();
-                lbl.Text = SlashCmds[ci][1];
+                lbl.Text = Loc.T(SlashCmds[ci][1]);
                 lbl.FontFamily = UiFont;
                 lbl.FontSize = 12.5;
                 lbl.Foreground = Ink;
@@ -3026,7 +3382,7 @@ namespace NoteDock
         {
             tray = new WF.NotifyIcon();
             tray.Icon = MakeIcon();
-            tray.Text = "NoteDock  -  double-tap Ctrl";
+            tray.Text = Loc.T("NoteDock  -  double-tap Ctrl");
             tray.Visible = true;
             tray.MouseClick += delegate(object s, WF.MouseEventArgs e)
             {
@@ -3046,14 +3402,14 @@ namespace NoteDock
             menu.Renderer = new WF.ToolStripProfessionalRenderer(new AppleColors(DarkChrome));
 
             // Everything else now lives behind the gear icon in the panel itself.
-            menu.Items.Add(Item("Open notes   Ctrl Ctrl", delegate { Expand(true); }));
-            menu.Items.Add(Item("Settings", delegate
+            menu.Items.Add(Item(Loc.T("Open notes   Ctrl Ctrl"), delegate { Expand(true); }));
+            menu.Items.Add(Item(Loc.T("Settings"), delegate
             {
                 Expand(true);
                 if (!settingsOpen) ToggleSettings();
             }));
             menu.Items.Add(new WF.ToolStripSeparator());
-            menu.Items.Add(Item("Exit", delegate { ExitApp(); }));
+            menu.Items.Add(Item(Loc.T("Exit"), delegate { ExitApp(); }));
 
             // WinForms fills the hovered row but leaves the text as it was, which on the
             // blue reads as black on blue in light mode. Flip it by hand.
@@ -3071,6 +3427,19 @@ namespace NoteDock
             var old = tray.ContextMenuStrip;
             tray.ContextMenuStrip = menu;
             if (old != null) old.Dispose();
+        }
+
+        // Rebuilt instead of repainted, unlike SetTheme: every label in the tree was written
+        // in whichever language was current when the tree was built.
+        // zh layer: Eric-Don - github.com/EricDon23
+        void SetLang(string lang)
+        {
+            if (cfg.Lang == lang) return;
+            cfg.Lang = lang;
+            cfg.Save();
+            Loc.Set(cfg.Lang);
+            Rebuild();
+            BuildTrayMenu();
         }
 
         void SetTheme(string theme)

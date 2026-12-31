@@ -165,6 +165,7 @@ next to the executable — close NoteDock first, and delete the file to reset:
 side=right          ; right | left - which edge, in the edge layout
 layout=edge         ; edge | center | full
 theme=system        ; system | light | dark - system follows Windows
+lang=system         ; system | any code in the lang folder - system follows Windows
 doubletap=1         ; 1 | 0 - tap Ctrl twice to open or close
 heightratio=0.72    ; open height, as a fraction of the screen
 tabheight=120       ; height of the closed tab, in pixels
@@ -177,6 +178,34 @@ notesdir=           ; where the .txt files go; blank = Documents\NoteDock
 nothing on screen until you call it. `Ctrl` `Alt` `H` flips it from anywhere, and the
 panel still answers a double-tap of `Ctrl` and the tray icon while it is hidden. The
 centre and full layouts leave nothing on screen either way — there is no tab to hide.
+
+## Languages
+
+The interface ships in twenty languages — 简体中文, 繁體中文, English, 日本語, 한국어,
+Español, Português, Français, Deutsch, Italiano, Русский, Українська, Polski, Nederlands,
+Türkçe, Tiếng Việt, Bahasa Indonesia, हिन्दी, ไทย and العربية — and every one of them is a
+file in the `lang` folder next to the executable. The gear's **Language** row lists
+whatever that folder holds, so adding a language is adding a file, never a rebuild.
+
+A file is one flat JSON object: the English string the panel asks for, then how it reads.
+`_code` is what goes into `notedock.ini`, `_name` is the language's own name for itself and
+`_order` is its row in the menu. Copy `en.json` to start — it is the whole key list:
+
+```json
+{
+  "_code": "de",
+  "_name": "Deutsch",
+  "_order": 90,
+
+  "Settings": "Einstellungen",
+  "Saved": "Gespeichert"
+}
+```
+
+Any line left out falls back to English, so a half-finished file still runs; a file that
+does not parse is skipped and the rest still load. Language codes follow Windows' own
+(`zh-hant`, `pt`, `sr-latn`), and `lang=system` picks the Windows language, region included
+— a `zh-TW` system starts in 繁體中文.
 
 ## Where your notes live
 
